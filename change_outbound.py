@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SSH-only maintenance; never exposed through the web panel's RPC vocabulary."""
+"""Root maintenance worker shared by SSH and a limited asynchronous panel RPC."""
 import argparse
 from contextlib import contextmanager
 import ipaddress
@@ -101,7 +101,7 @@ def main():
     if args.recover or args.boot_recover or args.worker:
         if (args.recover or args.boot_recover) and not args.job and not any(Path('/var/lib/vless-optimized', name).exists() for name in ('pending-outbound.json', JOB_NAME)):
             return
-        with maintenance_lock(wait=args.recover or args.boot_recover):
+        with maintenance_lock(wait=True):
             manager = Manager()
             transaction = OutboundTransaction(manager)
             if args.recover or args.boot_recover:

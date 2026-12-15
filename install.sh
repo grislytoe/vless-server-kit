@@ -100,6 +100,14 @@ command -v flock >/dev/null || die 'Install util-linux (flock) first.'
 install -d -m 700 -o root -g root /run/vless-optimized-lock
 exec 9>/run/vless-optimized-lock/install.lock
 flock -n 9 || die 'Another installation is running.'
+# A queued maintenance worker has not necessarily acquired the lock yet.
+if [[ -f "$STATE/outbound-job.json" ]]; then
+    python3 - "$STATE/outbound-job.json" <<'PY'
+import json, sys
+if json.load(open(sys.argv[1])).get('status') == 'pending':
+    raise SystemExit('An outgoing-IP job is pending; wait for its result before updating.')
+PY
+fi
 if [[ -f "$STATE/pending.json" || -f "$STATE/pending-outbound.json" ]]; then python3 "$BASE/admin.py" recover; fi
 # Network identity may have changed while preflight ran outside the lock.
 if [[ "$MANAGED" == true ]]; then

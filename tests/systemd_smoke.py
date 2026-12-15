@@ -115,9 +115,11 @@ def main():
         assert subprocess.run(['systemctl', 'is-active', '--quiet', 'xray']).returncode != 0
         run('systemctl', 'start', 'xray', 'vless-admin')
         for _ in range(30):
-            if Path('/run/vless-admin/control.sock').exists():
+            try:
+                rpc(dict(action='appearance_get'))
                 break
-            time.sleep(0.2)
+            except OSError:
+                time.sleep(0.2)
         # Cover writes are performed through the hardened root unit's fixed path.
         rpc(dict(action='cover_save', html='<h1>Managed cover</h1>'))
         assert (cover / 'index.html').read_text() == '<h1>Managed cover</h1>'
