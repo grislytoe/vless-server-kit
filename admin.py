@@ -219,7 +219,9 @@ class Manager:
 def serve():
     expected_uid = pwd.getpwnam('vless-panel').pw_uid
     manager = Manager()
-    manager.dispatch(dict(action='list'))
+    # The installer starts this service while it still owns the global lock.
+    # Bind the RPC listener now; defer recovery/initialization to locked dispatch
+    # and retrying samples so startup never fails or mutates locked state.
     def collect_loop():
         while True:
             try:

@@ -3,6 +3,7 @@
 This intentionally writes fixed system paths. Never run on a user's VPS.
 """
 import grp
+import fcntl
 import http.client
 import json
 import os
@@ -24,6 +25,7 @@ from config import DEFAULTS, new_credentials, server_config, write
 from panel_setup import password_hash
 from panel import rpc
 from probe import available_port
+from traffic_stats import TrafficStore
 
 
 def run(*command):
@@ -58,6 +60,10 @@ def main():
     c = new_credentials('/usr/local/bin/xray')
     write(state / 'settings.json', s)
     write(state / 'credentials.json', c)
+    write(state / 'clients.json', [dict(id=c['uuid'], name='Existing key', active=True,
+        created='2026-12-15T00:00:00+00:00')])
+    TrafficStore(state / 'traffic.sqlite3').collect([c['uuid']], 'previous-core',
+        {c['uuid']: dict(uplink=1234, downlink=5678)})
     directory = Path('/usr/local/etc/xray')
     directory.mkdir(parents=True, mode=0o750)
     os.chown(directory, 0, grp.getgrnam('xray').gr_gid)
@@ -81,12 +87,37 @@ def main():
         (Path('/etc/systemd/system') / path.name).write_text(text)
     run('systemctl', 'daemon-reload')
     try:
-        run('systemctl', 'start', 'xray', 'vless-admin', 'vless-panel')
-        for _ in range(30):
-            if Path('/run/vless-panel/http.sock').exists() and Path('/run/vless-admin/control.sock').exists():
-                break
-            time.sleep(0.2)
-        run('systemctl', 'is-active', '--quiet', 'xray', 'vless-admin', 'vless-panel')
+        # Reproduce install.sh --update: services start before the install lock
+        # is released, with existing clients and counters. No state may be
+        # initialized/recovered/collected until the installer has committed.
+        lockdir = Path('/run/vless-optimized-lock')
+        lockdir.mkdir(mode=0o700, exist_ok=True)
+        protected = {name: (state / name).read_bytes() for name in
+            ('settings.json', 'credentials.json', 'clients.json', 'traffic.sqlite3')}
+        with (lockdir / 'install.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            inode = os.fstat(lock.fileno()).st_ino
+            run('systemctl', 'start', 'xray', 'vless-admin', 'vless-panel')
+            for _ in range(30):
+                if Path('/run/vless-panel/http.sock').exists() and Path('/run/vless-admin/control.sock').exists():
+                    break
+                time.sleep(0.2)
+            time.sleep(2.5)  # Exceed the installer's two-second health check.
+            run('systemctl', 'is-active', '--quiet', 'xray', 'vless-admin', 'vless-panel')
+            pid = run('systemctl', 'show', '-p', 'MainPID', '--value', 'vless-admin').stdout.strip()
+            assert (lockdir / 'install.lock').stat().st_ino == inode
+            try:
+                rpc(dict(action='list'))
+            except RuntimeError:
+                pass  # Expected busy response while this process holds the lock.
+            else:
+                raise AssertionError('Broker read/mutated managed state under the install lock')
+            for name, value in protected.items():
+                assert (state / name).read_bytes() == value, name
+        assert rpc(dict(action='list'))[0]['id'] == c['uuid']
+        assert run('systemctl', 'show', '-p', 'MainPID', '--value', 'vless-admin').stdout.strip() == pid
+        assert TrafficStore(state / 'traffic.sqlite3').read()[c['uuid']]['download'] >= 5678
+        print('PASS: manager stays alive under installer lock; keys/counters unchanged and RPC resumes after unlock.')
         # SIGKILL is handled by the same ExecStopPost used for IP changes.
         # Stop the broker so this test specifically exercises service recovery.
         run('systemctl', 'stop', 'vless-admin')

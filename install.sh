@@ -141,7 +141,7 @@ snapshot() {
 XRAY_ACTIVE=false; NGINX_ACTIVE=false
 ADMIN_ACTIVE=false; PANEL_ACTIVE=false
 RECOVERY_ENABLED=false
-systemctl is-enabled --quiet vless-outbound-recover && RECOVERY_ENABLED=true
+systemctl is-enabled --quiet vless-outbound-recover 2>/dev/null && RECOVERY_ENABLED=true
 systemctl is-active --quiet vless-admin && ADMIN_ACTIVE=true
 systemctl is-active --quiet vless-panel && PANEL_ACTIVE=true
 systemctl is-active --quiet xray && XRAY_ACTIVE=true
@@ -367,7 +367,10 @@ systemctl daemon-reload
 systemctl enable vless-admin vless-panel vless-outbound-recover
 systemctl restart vless-admin vless-panel
 sleep 2
-systemctl is-active --quiet vless-admin || die 'Local key manager failed.'
+if ! systemctl is-active --quiet vless-admin; then
+    journalctl -u vless-admin -n 40 --no-pager >&2 || true
+    die 'Local key manager failed; recent service log printed above.'
+fi
 systemctl is-active --quiet vless-panel || die 'Panel failed.'
 PANEL_PATH=$(python3 -c 'import json; print(json.load(open("/var/lib/vless-optimized/settings.json"))["panel_path"])')
 curl -fsS --connect-timeout 10 --max-time 20 --resolve "$DOMAIN:443:$INBOUND" \
