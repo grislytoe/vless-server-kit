@@ -9,6 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import socketserver
 import subprocess
 import sys
@@ -16,11 +18,13 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import urlencode
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from config import client_config, client_url, nginx_config, server_config, validate, write
 from panel import rpc
+from panel_setup import password_hash, write_auth
 from probe import available_port, udp_probe, wait_port
 from traffic_stats import TrafficStore
 from update_guard import capture, verify
@@ -79,10 +83,11 @@ def fixture_probe():
             process = subprocess.Popen(['/usr/local/bin/xray', 'run', '-config', str(config)], stdout=log, stderr=log)
             try:
                 wait_port(port, process)
-                command = ['curl', '--noproxy', '*', '--proxy', f'socks5h://127.0.0.1:{port}',
+                command = ['curl', '--noproxy', '', '--proxy', f'socks5h://127.0.0.1:{port}',
                     '-fsS', '--max-time', '20']
                 url = 'http://127.0.0.1:' + os.environ['CI_HTTP_PORT']
-                assert run(*command, url + '/ip').stdout == settings['outbound_ip']
+                actual = run(*command, url + '/ip').stdout
+                assert actual == settings['outbound_ip'], actual
                 data = subprocess.run(command + [url + '/data'], check=True, capture_output=True).stdout
                 assert data == PAYLOAD
                 udp_probe(port, resolvers=('127.0.0.1',), dns_port=int(os.environ['CI_DNS_PORT']))
@@ -128,12 +133,39 @@ def ready():
     raise RuntimeError('Broker did not resume after installer exited.')
 
 
+def panel_probe(settings, password):
+    # Native HTTPS/cookies and the real unprivileged panel/broker after each
+    # full update/rollback. The generated test password travels only on stdin.
+    with tempfile.TemporaryDirectory(prefix='installer-login-') as tmp:
+        jar = str(Path(tmp) / 'cookies')
+        command = ['/usr/bin/curl', '--noproxy', '*', '--resolve', 'vpn.example.test:443:127.0.0.1',
+            '--cacert', str(CERT / 'fullchain.pem'), '-fsS', '--max-time', '20', '-b', jar, '-c', jar]
+        url = 'https://vpn.example.test' + settings['panel_path']
+        form = run(*command, url + '/login').stdout
+        csrf = re.search(r'name="csrf" value="([^"]+)"', form)[1]
+        payload = urlencode(dict(csrf=csrf, username='test-admin', password=password))
+        result = run(*command, '-D', '-', '-H', 'Content-Type: application/x-www-form-urlencoded',
+            '-H', 'Origin: https://vpn.example.test', '--data-binary', '@-', url + '/login', input=payload)
+        assert re.search(r'HTTP/[0-9.]+ 303', result.stdout), 'Panel rejected preserved credentials'
+        html = run(*command, url + '/').stdout
+        assert 'Existing updater client' in html and 'class="newyear"' in html
+        assert 'Сайт-заглушка' in html
+        assert '&lt;h1&gt;Managed cover&lt;/h1&gt;' in run(*command, url + '/cover').stdout
+        assert '127.0.0.2' in run(*command, url + '/network').stdout
+        print('PASS: preserved password logs in over HTTPS; keys, network, HTML and theme visible after update.')
+
+
 def main():
     settings = guarded()
     run('systemctl', 'stop', 'vless-panel', 'vless-admin', 'xray')
     run('apt-get', 'install', '-y', 'certbot', 'qrencode')
     settings.update(port=443, fallback_port=26869)
     write(STATE / 'settings.json', settings)
+    auth_path = Path('/etc/vless-panel/admin.json')
+    auth = json.loads(auth_path.read_text())
+    password = secrets.token_urlsafe(32)
+    auth['password_hash'] = password_hash(password, auth['salt'], auth.get('scrypt_n', 16384), auth.get('scrypt_p', 1))
+    write_auth(auth_path, auth)
     credentials = json.loads((STATE / 'credentials.json').read_text())
     clients = json.loads((STATE / 'clients.json').read_text())
     active = dict(id=str(uuid.uuid4()), name='Existing updater client', active=True, created='2026-12-15T00:00:00Z')
@@ -217,6 +249,7 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
             after = totals()
             assert all(k in after and all(b >= a for a, b in zip(v, after[k])) for k, v in baseline.items())
             fixture_probe()
+            panel_probe(settings, password)
             if not fail:
                 assert (STATE / 'kit-version').read_text().strip() == (BASE / 'VERSION').read_text().strip()
             print('PASS: full installer ' + ('rollback after panel-check failure' if fail else '--update') +
