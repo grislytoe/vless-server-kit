@@ -41,6 +41,7 @@ def main():
         raise SystemExit('Refusing to touch an existing managed server.')
     base = Path(__file__).resolve().parents[1]
     state.mkdir(mode=0o700)
+    (state / 'ci-fixture').write_text('Disposable GitHub runner only\n')
     run('groupadd', '--system', 'vless-admin')
     run('useradd', '--system', '--user-group', '--no-create-home', '--shell', '/usr/sbin/nologin', 'vless-panel')
     run('useradd', '--system', '--user-group', '--no-create-home', '--shell', '/usr/sbin/nologin', 'xray')
