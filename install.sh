@@ -109,6 +109,9 @@ if json.load(open(sys.argv[1])).get('status') == 'pending':
 PY
 fi
 if [[ -f "$STATE/pending.json" || -f "$STATE/pending-outbound.json" ]]; then python3 "$BASE/admin.py" recover; fi
+# Already recovered under the install lock. Future service restarts must not
+# invoke the boot helper and wait for this same lock again.
+printf 'ready\n' > /run/vless-optimized-lock/outbound-recovered
 # Network identity may have changed while preflight ran outside the lock.
 if [[ "$MANAGED" == true ]]; then
     python3 - "$STATE/settings.json" "$DOMAIN" "$INBOUND" "$OUTBOUND" <<'PY'

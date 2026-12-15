@@ -165,6 +165,7 @@ def main():
                             break
                         response += part
                     assert b'Content-Security-Policy: sandbox;' in response
+                    assert b'charset=utf-8' in response
                     assert b"script-src" not in response  # default-src none blocks scripts
                     assert b"default-src 'none'" in response
 

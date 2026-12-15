@@ -2,8 +2,7 @@
 Description=Recover interrupted VPN outgoing-IP migration before starting Xray
 After=local-fs.target
 Before=xray.service vless-admin.service
-ConditionPathExists=|/var/lib/vless-optimized/pending-outbound.json
-ConditionPathExists=|/var/lib/vless-optimized/outbound-job.json
+ConditionPathExists=!/run/vless-optimized-lock/outbound-recovered
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/vless-optimized/change_outbound.py --boot-recover

@@ -99,7 +99,7 @@ def main():
     if os.name != 'posix' or os.geteuid() != 0:
         parser.error('Run as root on the managed systemd VPS.')
     if args.recover or args.boot_recover or args.worker:
-        if (args.recover or args.boot_recover) and not args.job and not any(Path('/var/lib/vless-optimized', name).exists() for name in ('pending-outbound.json', JOB_NAME)):
+        if args.recover and not args.job and not any(Path('/var/lib/vless-optimized', name).exists() for name in ('pending-outbound.json', JOB_NAME)):
             return
         with maintenance_lock(wait=True):
             manager = Manager()
@@ -116,6 +116,10 @@ def main():
                         finish_job(manager, job['id'], 'success' if changed else 'error',
                             'Смена IP завершена. Ключи и статистика сохранены.' if changed else
                             'Операция прервана. Сохранённые сетевые настройки восстановлены; проверьте журнал службы.')
+                if args.boot_recover:
+                    # A required boot unit must not reacquire this lock on later
+                    # key/IP restarts while the caller already holds it.
+                    write('/run/vless-optimized-lock/outbound-recovered', 'ready\n')
                 return
             if not args.outbound:
                 parser.error('--outbound required')

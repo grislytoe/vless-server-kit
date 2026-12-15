@@ -119,7 +119,8 @@ def nginx_config(settings, tls=False):
     domain, inbound, fallback = s["domain"], s["inbound_ip"], s["fallback_port"]
     # Pasted HTML is untrusted content on the panel's hostname. sandbox gives it
     # an opaque origin; scripts/forms/connects/frames are disabled on cover URLs.
-    cover = '''add_header Content-Security-Policy "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    cover = '''charset utf-8;
+        add_header Content-Security-Policy "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
         add_header X-Content-Type-Options nosniff always;
         add_header Referrer-Policy no-referrer always;
         try_files $uri $uri/ =404;'''
