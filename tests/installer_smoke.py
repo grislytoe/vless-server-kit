@@ -256,6 +256,7 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
             ready()
             rpc(dict(action='collect_stats'))
             baseline = totals()
+            config_before = config.read_bytes()
             env = dict(os.environ, CI_HELPER=str(Path(__file__).resolve()), CI_BUNDLE=str(BASE),
                 CI_FAIL_PANEL='1' if fail else '0', SSL_CERT_FILE=str(CERT / 'fullchain.pem'),
                 NO_PROXY='127.0.0.1,vpn.example.test', DEBIAN_FRONTEND='noninteractive')
@@ -265,7 +266,15 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
                 raise RuntimeError('Unexpected installer exit: ' + str(result.returncode))
             if fail:
                 assert 'restoring managed files' in result.stderr
-            ready()
+                print('CI intentional rollback output:\n' + (result.stdout + result.stderr)[-10000:], flush=True)
+                assert config.read_bytes() == config_before, 'Rollback changed the previous Xray config'
+            try:
+                ready()
+            except Exception:
+                print(run('journalctl', '-u', 'xray', '-u', 'nginx', '-u', 'vless-admin', '-u', 'vless-panel',
+                          '-u', 'vless-outbound-recover', '-n', '100', '--no-pager').stdout, file=sys.stderr)
+                subprocess.run(['systemctl', 'status', 'xray', 'nginx', 'vless-admin', 'vless-panel', '--no-pager', '-l'])
+                raise
             run('systemctl', 'is-active', '--quiet', 'xray', 'nginx', 'vless-admin', 'vless-panel')
             verify(before, capture())
             assert client_url(settings, dict(credentials, uuid=active['id']), active['name']) == link
