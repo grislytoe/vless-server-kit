@@ -203,15 +203,17 @@ for target in "$CONFIG" "$BIN" "$UNIT" "$SITE" \
 # Local mutations remain stopped throughout the upgrade.
 for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do snapshot "/opt/vless-optimized/$file"; done
 for file in "$BASE"/templates/*.html "$BASE"/static/*; do snapshot "/opt/vless-optimized/${file#"$BASE/"}"; done
-python3 - "$STATE/settings.json" <<'PY'
+python3 - "$BASE" "$STATE/settings.json" <<'PY'
 import json, secrets, sys
 from pathlib import Path
-p = Path(sys.argv[1])
+sys.path.insert(0, sys.argv[1])
+from config import write
+p = Path(sys.argv[2])
 s = json.loads(p.read_text())
 # Preserve an old client's fingerprint; only new installations default to Chrome.
 s.setdefault('fingerprint', 'firefox')
 s.setdefault('panel_path', '/manage-' + secrets.token_hex(16))
-p.write_text(json.dumps(s, indent=2) + '\n')
+write(p, s)
 PY
 getent group vless-admin >/dev/null || groupadd --system vless-admin
 if ! id vless-panel >/dev/null 2>&1; then
