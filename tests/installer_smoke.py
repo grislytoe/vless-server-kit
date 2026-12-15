@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import socketserver
 import sqlite3
 import subprocess
@@ -87,7 +88,21 @@ def fixture_probe():
                 command = ['curl', '--noproxy', '', '--proxy', f'socks5h://127.0.0.1:{port}',
                     '-fsS', '--max-time', '20']
                 url = 'http://127.0.0.1:' + os.environ['CI_HTTP_PORT']
-                actual = run(*command, url + '/ip').stdout
+                # Restart/rollback deliberately closes streams. Wait for the
+                # first read-only request to reconnect; never replay a mutation.
+                for attempt in range(5):
+                    try:
+                        actual = run(*command, url + '/ip').stdout
+                        break
+                    except subprocess.CalledProcessError as error:
+                        if attempt == 4 or error.returncode not in (7, 56, 97):
+                            log.flush()
+                            print((Path(tmp) / 'log').read_text(errors='replace')[-6000:], file=sys.stderr)
+                            print(error.stderr[-1000:], file=sys.stderr)
+                            print(run('journalctl', '-u', 'xray', '-u', 'nginx', '-n', '30', '--no-pager').stdout,
+                                  file=sys.stderr)
+                            raise
+                        time.sleep(0.25)
                 assert actual == settings['outbound_ip'], actual
                 data = subprocess.run(command + [url + '/data'], check=True, capture_output=True).stdout
                 assert data == PAYLOAD
@@ -128,6 +143,10 @@ def ready():
     for _ in range(60):
         try:
             rpc(dict(action='list'))
+            settings = guarded()
+            for port in (settings['port'], settings['fallback_port']):
+                with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+                    pass
             return
         except (OSError, RuntimeError):
             time.sleep(0.2)
