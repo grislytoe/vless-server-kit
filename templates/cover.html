@@ -1,0 +1,8 @@
+{% extends 'base.html' %}{% block content %}
+<header><div><p class="eyebrow">Основной домен</p><h1>Сайт-заглушка</h1></div><a class="button secondary" href="https://{{ domain }}/" target="_blank" rel="noopener noreferrer">Открыть сайт</a></header>
+{% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
+{% if error %}<p role="alert" class="notice">{{ error }}</p>{% endif %}
+<section><h2>HTML страницы</h2><p>Вставьте полную HTML-страницу, включая CSS в теге &lt;style&gt;. Лимит — 256 КиБ. Внешние HTTPS-изображения и data-изображения разрешены. JavaScript, формы и встраиваемые страницы отключены для изоляции сайта от панели.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><label for="cover-html">HTML-код</label><textarea id="cover-html" name="html" spellcheck="false" required>{{ html }}</textarea><button>Сохранить страницу</button></form>
+<p class="muted small">Предыдущая версия сохраняется в закрытой резервной копии на сервере. Сохранение не перезапускает VPN; страница и оформление сохраняются при обновлении комплекта.</p></section>
+{% endblock %}

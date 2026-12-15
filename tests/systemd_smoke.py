@@ -42,7 +42,10 @@ def main():
     run('useradd', '--system', '--user-group', '--no-create-home', '--shell', '/usr/sbin/nologin', 'vless-panel')
     run('useradd', '--system', '--user-group', '--no-create-home', '--shell', '/usr/sbin/nologin', 'xray')
     target.mkdir(mode=0o755)
-    for name in ('config.py', 'admin.py', 'panel.py', 'panel_setup.py', 'security_state.py', 'traffic_stats.py'):
+    cover = Path('/var/www/vless-cover')
+    cover.mkdir(parents=True, mode=0o755)
+    (cover / 'index.html').write_text('<h1>Original cover</h1>')
+    for name in ('config.py', 'admin.py', 'panel.py', 'panel_setup.py', 'security_state.py', 'traffic_stats.py', 'network_transaction.py', 'change_outbound.py', 'preflight.py', 'probe.py', 'update_guard.py'):
         shutil.copyfile(base / name, target / name)
     for name in ('templates', 'static'):
         shutil.copytree(base / name, target / name)
@@ -83,6 +86,44 @@ def main():
                 break
             time.sleep(0.2)
         run('systemctl', 'is-active', '--quiet', 'xray', 'vless-admin', 'vless-panel')
+        # SIGKILL is handled by the same ExecStopPost used for IP changes.
+        # Stop the broker so this test specifically exercises service recovery.
+        run('systemctl', 'stop', 'vless-admin')
+        previous_settings = json.loads((state / 'settings.json').read_text())
+        previous_config = json.loads((directory / 'config.json').read_text())
+        write(state / 'pending-outbound.json', dict(version=1, settings=previous_settings, config=previous_config))
+        write(state / 'settings.json', dict(previous_settings, outbound_ip='127.0.0.3'))
+        changed = json.loads(json.dumps(previous_config))
+        changed['outbounds'][0]['sendThrough'] = '127.0.0.3'
+        write(directory / 'config.json', changed)
+        killed = subprocess.run(['systemd-run', '--unit=vless-outbound-crash-test', '--wait', '--collect',
+            '--property=Type=oneshot',
+            '--property=ExecStopPost=/usr/bin/python3 /opt/vless-optimized/change_outbound.py --recover',
+            '/usr/bin/python3', '-c', 'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'],
+            capture_output=True, text=True)
+        assert killed.returncode != 0, 'Crash test did not fail as intended'
+        assert not (state / 'pending-outbound.json').exists(), killed.stdout + killed.stderr
+        assert json.loads((state / 'settings.json').read_text()) == previous_settings
+        assert json.loads((directory / 'config.json').read_text()) == previous_config
+        run('systemctl', 'enable', 'vless-outbound-recover')
+        # Exercise boot mode without starting Xray from an ordered Before= unit.
+        run('systemctl', 'stop', 'xray')
+        write(state / 'pending-outbound.json', dict(version=1, settings=previous_settings, config=previous_config))
+        write(state / 'settings.json', dict(previous_settings, outbound_ip='127.0.0.3'))
+        run('systemctl', 'start', 'vless-outbound-recover')
+        assert not (state / 'pending-outbound.json').exists()
+        assert subprocess.run(['systemctl', 'is-active', '--quiet', 'xray']).returncode != 0
+        run('systemctl', 'start', 'xray', 'vless-admin')
+        for _ in range(30):
+            if Path('/run/vless-admin/control.sock').exists():
+                break
+            time.sleep(0.2)
+        # Cover writes are performed through the hardened root unit's fixed path.
+        rpc(dict(action='cover_save', html='<h1>Managed cover</h1>'))
+        assert (cover / 'index.html').read_text() == '<h1>Managed cover</h1>'
+        rpc(dict(action='appearance_save', newyear=True))
+        assert rpc(dict(action='appearance_get'))['newyear'] is True
+        print('PASS: real systemd SIGKILL/boot recovery, cover permissions and persisted theme.')
         with tempfile.TemporaryDirectory(prefix='vless-service-') as tmp:
             root = Path(tmp)
             key, cert = root / 'key.pem', root / 'cert.pem'

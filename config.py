@@ -40,6 +40,8 @@ def validate(settings):
         raise ValueError("Unsupported fingerprint.")
     if "panel_path" in settings and not re.fullmatch(r"/manage-[0-9a-f]{32}", settings["panel_path"]):
         raise ValueError("Invalid panel path.")
+    if 'panel_newyear' in settings and type(settings['panel_newyear']) is not bool:
+        raise ValueError('Invalid panel appearance setting.')
     return settings
 
 
@@ -115,6 +117,12 @@ def client_url(settings, credentials, name="HAPP-XHTTP"):
 def nginx_config(settings, tls=False):
     s = validate(settings)
     domain, inbound, fallback = s["domain"], s["inbound_ip"], s["fallback_port"]
+    # Pasted HTML is untrusted content on the panel's hostname. sandbox gives it
+    # an opaque origin; scripts/forms/connects/frames are disabled on cover URLs.
+    cover = '''add_header Content-Security-Policy "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy no-referrer always;
+        try_files $uri $uri/ =404;'''
     text = f"""# Managed by vless-optimized. HTTP-01 renewal never takes over port 443.
 server {{
     listen {inbound}:80 default_server;
@@ -126,7 +134,7 @@ server {{
     server_name {domain};
     root /var/www/vless-cover;
     location ^~ /.well-known/acme-challenge/ {{ try_files $uri =404; }}
-    location / {{ try_files $uri $uri/ =404; }}
+    location / {{ {cover} }}
 }}
 """
     if tls:
@@ -137,7 +145,7 @@ server {{
     location = {p} {{ access_log off; return 302 {p}/; }}
     location ^~ {p}/ {{
         access_log off;
-        client_max_body_size 8k;
+        client_max_body_size 800k;
         limit_req zone=vless_panel burst=20 nodelay;
         proxy_pass http://unix:/run/vless-panel/http.sock;
         proxy_set_header Host {domain};
@@ -174,7 +182,7 @@ server {{
     root /var/www/vless-cover;
     index index.html;
     {panel}
-    location / {{ try_files $uri $uri/ =404; }}
+    location / {{ {cover} }}
 }}
 """
     return text

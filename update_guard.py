@@ -1,5 +1,6 @@
 """Validate managed identity and enforce preservation across an in-place update."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from config import validate, validate_credentials, write
 from admin import validate_clients
 
 
-def capture(state=Path('/var/lib/vless-optimized'), auth=Path('/etc/vless-panel/admin.json')):
+def capture(state=Path('/var/lib/vless-optimized'), auth=Path('/etc/vless-panel/admin.json'), cover=Path('/var/www/vless-cover/index.html')):
     state, auth = Path(state), Path(auth)
     settings = validate(json.loads((state / 'settings.json').read_text()))
     credentials = validate_credentials(json.loads((state / 'credentials.json').read_text()))
@@ -18,7 +19,9 @@ def capture(state=Path('/var/lib/vless-optimized'), auth=Path('/etc/vless-panel/
         raise ValueError('Incomplete admin credentials; update refused.')
     if any(account[k] != settings.get(k) for k in ('domain', 'panel_path')):
         raise ValueError('Panel identity differs from server settings.')
-    return dict(settings=settings, credentials=credentials, clients=clients, account=account)
+    cover = Path(cover)
+    cover_sha256 = hashlib.sha256(cover.read_bytes()).hexdigest() if cover.exists() else None
+    return dict(settings=settings, credentials=credentials, clients=clients, account=account, cover_sha256=cover_sha256)
 
 
 def verify(before, after):
@@ -26,7 +29,7 @@ def verify(before, after):
     for key, value in before['settings'].items():
         if after['settings'].get(key) != value:
             raise ValueError('Update changed an existing server setting; rolling back.')
-    for key in ('credentials', 'clients', 'account'):
+    for key in ('credentials', 'clients', 'account', 'cover_sha256'):
         if before[key] != after[key]:
             raise ValueError('Update changed protected user data; rolling back.')
 

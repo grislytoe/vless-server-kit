@@ -22,6 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import DEFAULTS, client_config, new_credentials, nginx_config, server_config, write
 from probe import available_port, wait_port, udp_probe
 from traffic_stats import TrafficStore, query_snapshot
+from admin import Manager
+from network_transaction import OutboundTransaction
+from config import client_url
 
 
 PAYLOAD = bytes(range(256)) * 16384  # 4 MiB, exact digest checked in both directions.
@@ -151,6 +154,19 @@ def main():
                             break
                         response += part
                     assert response.endswith(b'198.51.100.44'), response
+            with socket.create_connection(('127.0.0.1', s['fallback_port'])) as raw:
+                raw.sendall(b'PROXY TCP4 198.51.100.44 127.0.0.1 12345 443\r\n')
+                with context.wrap_socket(raw, server_hostname=s['domain']) as tls:
+                    tls.sendall(f'GET / HTTP/1.1\r\nHost: {s["domain"]}\r\nConnection: close\r\n\r\n'.encode())
+                    response = b''
+                    while True:
+                        part = tls.recv(4096)
+                        if not part:
+                            break
+                        response += part
+                    assert b'Content-Security-Policy: sandbox;' in response
+                    assert b"script-src" not in response  # default-src none blocks scripts
+                    assert b"default-src 'none'" in response
 
             http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
             stack.callback(http.server_close)
@@ -163,7 +179,7 @@ def main():
             threading.Thread(target=dns.serve_forever, daemon=True).start()
             dns_port = dns.server_address[1]
             socks = available_port()
-            clients = [dict(id=c['uuid'], active=True), dict(id=other['uuid'], active=True)]
+            clients = [dict(id=c['uuid'], name='First', active=True), dict(id=other['uuid'], name='Second', active=True)]
             api_port = available_port()
             server_cfg = server_config(s, c, clients, stats_address=f'127.0.0.1:{api_port}')
             # Test-only: permit this exact loopback target. Production keeps Xray's
@@ -232,6 +248,61 @@ def main():
             assert subprocess.run(other_curl + [url], capture_output=True, check=True).stdout == PAYLOAD
             epoch, values = sample()
             store.collect([c['uuid'], other['uuid']], epoch, values)
+            # Exercise the production transaction with real core restarts, existing
+            # clients and persistent traffic. Only network preflight and public exit
+            # services are replaced with deterministic loopback checks on this lab.
+            for name, value in [('settings', s), ('credentials', c), ('clients', clients)]:
+                write(root / (name + '.json'), value)
+            auth = root / 'admin.json'
+            write(auth, dict(username='test', salt='test', password_hash='test', secret='test',
+                domain=s['domain'], panel_path='/manage-' + 'a' * 32))
+            s['panel_path'] = '/manage-' + 'a' * 32
+            write(root / 'settings.json', s)
+            original_profiles = [(root / name).read_bytes() for name in ('client.json', 'other.json')]
+            original_link = client_url(s, c)
+            def runner(command, **kwargs):
+                nonlocal server
+                if command[:3] == ['systemctl', 'restart', 'xray']:
+                    stop(server)
+                    server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
+                    wait_port(s['port'], server)
+                    return subprocess.CompletedProcess(command, 0)
+                if command[0] == 'systemctl':
+                    assert server.poll() is None
+                    return subprocess.CompletedProcess(command, 0)
+                return subprocess.run([args.xray, *command[1:]], **kwargs)
+            manager = Manager(root, root / 'server.json', runner, auth)
+            manager._install_config = lambda data: write(root / 'server.json', data)
+            def collect(strict=False):
+                epoch, values = sample()
+                store.collect([v['id'] for v in clients], epoch, values)
+            manager.collect_stats = collect
+            def rotated_probe():
+                for command in (curl, other_curl):
+                    assert subprocess.run(command + [url], capture_output=True, check=True).stdout == PAYLOAD
+                assert SOURCES[-2:] == ['127.0.0.3', '127.0.0.3'], SOURCES
+                udp_probe(socks, resolvers=('127.0.0.1',), dns_port=dns_port)
+            transaction = OutboundTransaction(manager)
+            transaction.change('127.0.0.3', lambda *args: None, rotated_probe)
+            new_s = json.loads((root / 'settings.json').read_text())
+            assert client_url(new_s, c) == original_link
+            assert original_profiles == [(root / name).read_bytes() for name in ('client.json', 'other.json')]
+            def failed_probe():
+                assert subprocess.run(curl + [url], capture_output=True, check=True).stdout == PAYLOAD
+                assert SOURCES[-1] == '127.0.0.4'
+                raise RuntimeError('Injected failure after the new source was in use')
+            try:
+                transaction.change('127.0.0.4', lambda *args: None, failed_probe)
+            except RuntimeError as error:
+                assert 'old settings and Xray config restored' in str(error)
+            else:
+                raise AssertionError('Failed probe was committed')
+            rotated_probe()
+            assert json.loads((root / 'settings.json').read_text()) == new_s
+            assert not transaction.journal.exists()
+            server_cfg = json.loads((root / 'server.json').read_text())
+            collect()
+            print('PASS: production outgoing-IP transaction and rollback, both existing keys/links, real new source, UDP, durable statistics.')
             before_restart = store.read()
             assert before_restart[other['uuid']]['download'] >= len(PAYLOAD)
             stop(server)

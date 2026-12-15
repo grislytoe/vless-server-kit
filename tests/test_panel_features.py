@@ -1,0 +1,106 @@
+from pathlib import Path
+import sys
+import unittest
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from panel import create_app
+from panel_setup import password_hash
+
+
+class PanelFeatureTests(unittest.TestCase):
+    def setUp(self):
+        self.prefix = '/manage-' + 'b' * 32
+        self.origin = 'https://vpn.example.com'
+        self.password = 'example-test-password-123'
+        auth = dict(username='admin', salt='01' * 16, secret='test-secret',
+            domain='vpn.example.com', panel_path=self.prefix)
+        auth['password_hash'] = password_hash(self.password, auth['salt'])
+        self.data = dict(newyear=False, html='<h1>Test</h1>', outbound='8.8.8.8', job=None)
+        self.calls = []
+        def transport(message):
+            self.calls.append(message)
+            action = message['action']
+            if action == 'list':
+                return []
+            if action == 'appearance_save':
+                self.data['newyear'] = message['newyear']
+            if action.startswith('appearance_'):
+                return dict(newyear=self.data['newyear'])
+            if action == 'cover_save':
+                self.data['html'] = message['html']
+            if action.startswith('cover_'):
+                return dict(html=self.data['html'])
+            if action == 'outbound_info':
+                return dict(inbound_ip='9.9.9.9', outbound_ip=self.data['outbound'], job=self.data['job'])
+            if action == 'outbound_start':
+                self.data['job'] = dict(id=message['id'], status='pending', message='Checking')
+                return dict(ok=True)
+            if action == 'outbound_status':
+                return self.data['job']
+            raise RuntimeError('Unexpected command')
+        app = create_app(auth, transport)
+        app.config['TESTING'] = True
+        self.client = app.test_client()
+        self.get('/login')
+
+    def get(self, path):
+        return self.client.get(self.prefix + path, base_url=self.origin)
+
+    def csrf(self):
+        with self.client.session_transaction(path=self.prefix + '/', base_url=self.origin) as session:
+            return session['csrf']
+
+    def post(self, path, data, **kwargs):
+        return self.client.post(self.prefix + path, base_url=self.origin, data=dict(csrf=self.csrf(), **data), **kwargs)
+
+    def login(self):
+        self.get('/login')
+        self.assertEqual(self.post('/login', dict(username='admin', password=self.password)).status_code, 303)
+
+    def test_sections_need_login_and_have_navigation(self):
+        for path in ('/network', '/cover', '/appearance'):
+            self.assertEqual(self.get(path).status_code, 302)
+        self.login()
+        for path in ('/', '/network', '/cover', '/appearance'):
+            result = self.get(path)
+            self.assertEqual(result.status_code, 200)
+            self.assertIn('Сайт-заглушка', result.get_data(as_text=True))
+            self.assertIn('aria-current="page"', result.get_data(as_text=True))
+
+    def test_network_is_async_session_owned_and_rejects_bad_ips_and_csrf(self):
+        self.login()
+        identifier = str(uuid.uuid4())
+        for value in ('127.0.0.1', '8.8.8.8;reboot', '::1'):
+            self.assertEqual(self.post('/network', dict(outbound=value, operation_id=identifier)).status_code, 400)
+        self.assertEqual(self.post('/network', dict(outbound='8.8.4.4', operation_id=identifier),
+            headers={'Origin': 'https://evil.example'}).status_code, 403)
+        result = self.post('/network', dict(outbound='8.8.4.4', operation_id=identifier))
+        self.assertEqual(result.json['status'], 'pending')
+        self.assertEqual(self.get('/operation/' + identifier).json['status'], 'pending')
+        self.data['job'].update(status='success', message='Changed')
+        self.assertEqual(self.get('/operation/' + identifier).json['status'], 'success')
+        self.assertEqual(self.post('/network', dict(outbound='8.8.4.4', operation_id=identifier)).status_code, 409)
+        self.assertEqual(sum(m['action'] == 'outbound_start' for m in self.calls), 1)
+        self.post('/logout', {})
+        self.login()
+        self.assertEqual(self.get('/operation/' + identifier).status_code, 404)
+
+    def test_cover_is_escaped_large_form_supported_and_theme_is_optional(self):
+        self.login()
+        html = '<script>alert(1)</script><style>body{color:red}</style>'
+        self.assertEqual(self.post('/cover', dict(html=html)).status_code, 303)
+        result = self.get('/cover').get_data(as_text=True)
+        self.assertIn('&lt;script&gt;', result)
+        self.assertNotIn('<script>alert(1)', result)
+        self.assertEqual(self.post('/cover', dict(html='Ж' * 110000)).status_code, 303)
+        self.assertEqual(self.post('/cover', dict(html='x' * 262145)).status_code, 400)
+        self.assertNotIn('class="newyear"', self.get('/').get_data(as_text=True))
+        self.assertEqual(self.post('/appearance', dict(newyear='on')).status_code, 303)
+        self.assertIn('class="newyear"', self.get('/').get_data(as_text=True))
+        self.assertEqual(self.post('/appearance', {}).status_code, 303)
+        self.assertNotIn('class="newyear"', self.get('/').get_data(as_text=True))
+
+
+if __name__ == '__main__':
+    unittest.main()

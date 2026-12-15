@@ -2,4 +2,9 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VPN · Управление</title><link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}">
 <script src="{{ url_for('static', filename='panel.js') }}" defer></script></head>
-<body><main>{% block content %}{% endblock %}</main></body></html>
+<body{% if panel_newyear %} class="newyear"{% endif %}><main>
+{% if panel_newyear %}<p class="seasonal" aria-hidden="true">✦ С наступающим Новым годом ✦</p>{% endif %}
+{% if session.authenticated %}<nav class="panel-nav" aria-label="Разделы панели">
+{% for endpoint, label in [('index', 'Ключи'), ('network_page', 'Сеть'), ('cover_page', 'Сайт-заглушка'), ('appearance_page', 'Оформление')] %}<a href="{{ url_for(endpoint) }}"{% if request.endpoint == endpoint %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>{% endif %}
+{% block content %}{% endblock %}</main></body></html>

@@ -35,7 +35,27 @@ def main():
                 password_hash=password_hash(password, salt), domain=f'127.0.0.1:{port}', panel_path=prefix)
     clients = []
     traffic = [1048576]
+    preferences = dict(newyear=False, html='<h1>Original cover</h1>', outbound='8.8.8.8')
+    job = {}
     def transport(message):
+        if message['action'] == 'appearance_get':
+            return dict(newyear=preferences['newyear'])
+        if message['action'] == 'appearance_save':
+            preferences['newyear'] = message['newyear']
+            return dict(newyear=preferences['newyear'])
+        if message['action'] == 'cover_get':
+            return dict(html=preferences['html'])
+        if message['action'] == 'cover_save':
+            preferences['html'] = message['html']
+            return dict(ok=True)
+        if message['action'] == 'outbound_info':
+            return dict(inbound_ip='9.9.9.9', outbound_ip=preferences['outbound'], job=job or None)
+        if message['action'] == 'outbound_start':
+            job.update(id=message['id'], status='success', message='Исходящий IP изменён. Ключи и статистика сохранены.')
+            preferences['outbound'] = message['outbound']
+            return dict(ok=True)
+        if message['action'] == 'outbound_status':
+            return job
         if message['action'] == 'list':
             return clients
         if message['action'] == 'statistics':
@@ -143,6 +163,28 @@ def main():
                             page.get_by_role('button', name='Создать ключ', exact=True).click()
                             expect(page.get_by_role('heading', name='Second device', exact=True)).to_be_visible()
                             expect(page.get_by_role('button', name='Выйти', exact=True)).to_be_enabled()
+                            # Separate settings sections; network updates in place.
+                            page.get_by_role('link', name='Сеть', exact=True).click()
+                            expect(page.locator('#current-outbound')).to_have_text('8.8.8.8')
+                            page.get_by_label('Новый исходящий IPv4').fill('8.8.4.4')
+                            page.once('dialog', lambda dialog: dialog.accept())
+                            page.get_by_role('button', name='Сменить IP', exact=True).click()
+                            expect(page.locator('#current-outbound')).to_have_text('8.8.4.4')
+                            expect(page.locator('#operation-status')).to_contain_text('сохранены')
+                            page.get_by_role('link', name='Сайт-заглушка', exact=True).click()
+                            page.get_by_label('HTML-код').fill('<h1>Browser cover</h1><script>window.coverExecuted=true</script>')
+                            page.get_by_role('button', name='Сохранить страницу', exact=True).click()
+                            expect(page.get_by_label('HTML-код')).to_have_value(preferences['html'])
+                            assert '<h1>Browser cover</h1>' in preferences['html']
+                            assert page.evaluate('window.coverExecuted') is None
+                            page.get_by_role('link', name='Оформление', exact=True).click()
+                            page.get_by_label('Включить новогоднее оформление').check()
+                            page.get_by_role('button', name='Сохранить оформление', exact=True).click()
+                            expect(page.locator('body')).to_have_class('newyear')
+                            page.set_viewport_size(dict(width=390, height=844))
+                            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                            page.get_by_role('link', name='Ключи', exact=True).click()
+                            expect(page.get_by_role('heading', name='Second device', exact=True)).to_be_visible()
                             page.get_by_role('link', name='Сменить пароль', exact=True).click()
                             page.get_by_label('Текущий пароль', exact=True).fill('wrong-password')
                             new_password = secrets.token_urlsafe(32)

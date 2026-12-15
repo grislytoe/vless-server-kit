@@ -40,6 +40,7 @@ done
 [[ $EUID -eq 0 ]] || die 'Run --check/--install with sudo.'
 for cmd in python3 ip ss systemctl; do command -v "$cmd" >/dev/null || die "Missing $cmd"; done
 [[ -d /run/systemd/system ]] || die 'A Linux host with systemd is required.'
+if [[ -f "$STATE/pending-outbound.json" ]]; then python3 "$BASE/change_outbound.py" --recover; fi
 # shellcheck source=inputs.sh
 source "$BASE/inputs.sh"
 if [[ "$UPDATE" == true ]]; then
@@ -99,7 +100,16 @@ command -v flock >/dev/null || die 'Install util-linux (flock) first.'
 install -d -m 700 -o root -g root /run/vless-optimized-lock
 exec 9>/run/vless-optimized-lock/install.lock
 flock -n 9 || die 'Another installation is running.'
-if [[ -f "$STATE/pending.json" ]]; then python3 "$BASE/admin.py" recover; fi
+if [[ -f "$STATE/pending.json" || -f "$STATE/pending-outbound.json" ]]; then python3 "$BASE/admin.py" recover; fi
+# Network identity may have changed while preflight ran outside the lock.
+if [[ "$MANAGED" == true ]]; then
+    python3 - "$STATE/settings.json" "$DOMAIN" "$INBOUND" "$OUTBOUND" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+if [s['domain'], s['inbound_ip'], s['outbound_ip']] != sys.argv[2:]:
+    raise SystemExit('Network settings changed during preflight; retry the command.')
+PY
+fi
 install -d -m 700 -o root -g root "$STATE" "$STATE/backups"
 # The ownership/settings marker survives an interrupted first install to permit retries.
 if [[ ! -f "$STATE/settings.json" ]]; then
@@ -119,6 +129,8 @@ snapshot() {
 }
 XRAY_ACTIVE=false; NGINX_ACTIVE=false
 ADMIN_ACTIVE=false; PANEL_ACTIVE=false
+RECOVERY_ENABLED=false
+systemctl is-enabled --quiet vless-outbound-recover && RECOVERY_ENABLED=true
 systemctl is-active --quiet vless-admin && ADMIN_ACTIVE=true
 systemctl is-active --quiet vless-panel && PANEL_ACTIVE=true
 systemctl is-active --quiet xray && XRAY_ACTIVE=true
@@ -129,6 +141,7 @@ cleanup() {
     trap - EXIT INT TERM
     if [[ "$SUCCESS" != true ]]; then
         printf 'Installation failed; restoring managed files. Backup: %s\n' "$BACKUP" >&2
+        if [[ "${RECOVERY_ENABLED:-false}" != true ]]; then systemctl disable vless-outbound-recover >/dev/null 2>&1 || true; fi
         systemctl stop xray >/dev/null 2>&1 || true
         systemctl stop vless-panel vless-admin >/dev/null 2>&1 || true
         if [[ "$PANEL_ACTIVE" != true ]]; then systemctl disable vless-panel >/dev/null 2>&1 || true; fi
@@ -163,7 +176,7 @@ trap 'exit 143' TERM
 # Also stop old releases using the legacy lock before taking snapshots.
 systemctl stop vless-panel vless-admin >/dev/null 2>&1 || true
 if [[ -f "$STATE/clients.json" ]]; then python3 "$BASE/admin.py" collect; fi
-if [[ -f "$STATE/pending.json" ]]; then python3 "$BASE/admin.py" recover; fi
+if [[ -f "$STATE/pending.json" || -f "$STATE/pending-outbound.json" ]]; then python3 "$BASE/admin.py" recover; fi
 if [[ "$UPDATE" == true ]]; then
     python3 "$BASE/update_guard.py" capture --snapshot "$WORK/update-guard.json"
 fi
@@ -175,9 +188,9 @@ for target in "$CONFIG" "$BIN" "$UNIT" "$SITE" \
     "$STATE/client.txt" "$STATE/client.json" "$STATE/client-qr.png" \
     "$STATE/settings.json" "$STATE/clients.json" "$STATE/credentials.json" "$STATE/kit-version" "$STATE/traffic.sqlite3" /etc/vless-panel/admin.json \
     /var/lib/vless-panel/security.sqlite3 \
-    /etc/systemd/system/vless-admin.service /etc/systemd/system/vless-panel.service; do snapshot "$target"; done
+    /etc/systemd/system/vless-admin.service /etc/systemd/system/vless-panel.service /etc/systemd/system/vless-outbound-recover.service; do snapshot "$target"; done
 # Local mutations remain stopped throughout the upgrade.
-for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py; do snapshot "/opt/vless-optimized/$file"; done
+for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do snapshot "/opt/vless-optimized/$file"; done
 for file in "$BASE"/templates/*.html "$BASE"/static/*; do snapshot "/opt/vless-optimized/${file#"$BASE/"}"; done
 python3 - "$STATE/settings.json" <<'PY'
 import json, secrets, sys
@@ -329,7 +342,7 @@ then
     chmod 600 "$STATE/client-qr.png"
 fi
 install -d -m 755 /opt/vless-optimized /opt/vless-optimized/templates /opt/vless-optimized/static
-for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py; do install -m 644 "$BASE/$file" "/opt/vless-optimized/$file"; done
+for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do install -m 644 "$BASE/$file" "/opt/vless-optimized/$file"; done
 install -m 644 "$BASE"/templates/*.html /opt/vless-optimized/templates/
 install -m 644 "$BASE"/static/* /opt/vless-optimized/static/
 install -m 644 "$BASE"/services/*.service /etc/systemd/system/
@@ -340,7 +353,7 @@ NGINX_GROUP=$(id -gn "$NGINX_USER")
 [[ "$NGINX_GROUP" =~ ^[a-z_][a-z0-9_-]*$ ]] || die 'Invalid Nginx worker group.'
 sed "s/^Group=www-data$/Group=$NGINX_GROUP/" "$BASE/services/vless-panel.service" > /etc/systemd/system/vless-panel.service
 systemctl daemon-reload
-systemctl enable vless-admin vless-panel
+systemctl enable vless-admin vless-panel vless-outbound-recover
 systemctl restart vless-admin vless-panel
 sleep 2
 systemctl is-active --quiet vless-admin || die 'Local key manager failed.'

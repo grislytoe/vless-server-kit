@@ -44,6 +44,32 @@ async function refreshStatistics() {
   }
 }
 refreshStatistics();
+
+// Reopening the network section resumes a persisted job without replaying POST.
+async function resumeNetworkJob() {
+  const status = document.getElementById('operation-status');
+  if (!status?.dataset.networkJob) return;
+  document.querySelectorAll('#network-settings button').forEach(button => { button.disabled = true; });
+  try {
+    const response = await fetch(status.dataset.panel + 'network-status/' + status.dataset.networkJob,
+      {cache: 'no-store', credentials: 'same-origin'});
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    status.textContent = result.message;
+    if (result.status !== 'pending') {
+      const updated = await fetch(location.pathname, {cache: 'no-store', credentials: 'same-origin'});
+      if (!updated.ok) throw new Error();
+      const page = new DOMParser().parseFromString(await updated.text(), 'text/html');
+      const network = page.getElementById('network-settings');
+      if (!network) throw new Error();
+      document.getElementById('network-settings').replaceWith(network);
+      delete status.dataset.networkJob;
+      return;
+    }
+  } catch { /* Keep the persisted job pending while management reconnects. */ }
+  setTimeout(resumeNetworkJob, 3000);
+}
+resumeNetworkJob();
 document.addEventListener('submit', async (event) => {
   const message = event.target.dataset.confirm;
   if (message && !window.confirm(message)) { event.preventDefault(); return; }
@@ -61,7 +87,7 @@ document.addEventListener('submit', async (event) => {
   // Send exactly once: restarting Xray can destroy this HTTP response after
   // the mutation succeeds. Poll a session-owned operation ID instead of retrying.
   fetch(form.action, {method: 'POST', body: data, credentials: 'same-origin'}).catch(() => {});
-  for (let attempt = 0; attempt < 90; attempt++) {
+  for (let attempt = 0; attempt < 330; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 1000));
     try {
       const response = await fetch(status.dataset.panel + 'operation/' + id, {cache: 'no-store', credentials: 'same-origin'});
@@ -69,16 +95,20 @@ document.addEventListener('submit', async (event) => {
       const result = await response.json();
       if (result.status === 'pending') continue;
       // Refresh only list/count; keep the document, focus and page URL intact.
-      const target = new URL(status.dataset.panel, location.origin);
+      const target = new URL(location.pathname, location.origin);
       target.searchParams.set('operation', id);
       const updated = await fetch(target.href, {cache: 'no-store', credentials: 'same-origin'});
       if (!updated.ok) continue;
       const documentUpdate = new DOMParser().parseFromString(await updated.text(), 'text/html');
       const keys = documentUpdate.querySelector('.keys');
       const count = documentUpdate.getElementById('client-count');
-      if (!keys || !count) continue;
-      document.querySelector('.keys').replaceWith(keys);
-      document.getElementById('client-count').replaceWith(count);
+      const network = documentUpdate.getElementById('network-settings');
+      if (network && document.getElementById('network-settings')) {
+        document.getElementById('network-settings').replaceWith(network);
+      } else if (keys && count) {
+        document.querySelector('.keys').replaceWith(keys);
+        document.getElementById('client-count').replaceWith(count);
+      } else continue;
       status.textContent = result.message;
       if (result.status === 'success' && form.matches('.add')) form.reset();
       delete form.dataset.pending;
@@ -86,5 +116,5 @@ document.addEventListener('submit', async (event) => {
       return;
     } catch { /* Wait for the management connection to recover. */ }
   }
-  status.textContent = 'Не удалось подтвердить результат. Обновите список ключей перед повтором, чтобы избежать дубликатов.';
+  status.textContent = 'Не удалось подтвердить результат. Проверьте состояние операции перед повтором. При смене IP откройте раздел «Сеть» или журнал службы по SSH.';
 });

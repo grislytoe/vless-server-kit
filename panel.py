@@ -5,6 +5,7 @@ from datetime import timedelta
 from functools import wraps
 import hmac
 import io
+import ipaddress
 import json
 from pathlib import Path
 import secrets
@@ -43,7 +44,7 @@ def create_app(auth=None, transport=rpc):
     app.config.update(SECRET_KEY=auth['secret'], SESSION_COOKIE_NAME='vless_admin',
         SESSION_COOKIE_PATH=prefix + '/', SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
-        SESSION_REFRESH_EACH_REQUEST=False, MAX_CONTENT_LENGTH=8192)
+        SESSION_REFRESH_EACH_REQUEST=False, MAX_CONTENT_LENGTH=819200, MAX_FORM_MEMORY_SIZE=819200, MAX_FORM_PARTS=10)
     state = SecurityState(':memory:' if supplied_auth is not None else '/var/lib/vless-panel/security.sqlite3')
     app.extensions['security_state'] = state
     operations, operation_lock = OrderedDict(), threading.Lock()
@@ -53,6 +54,12 @@ def create_app(auth=None, transport=rpc):
             value = operations.get(identifier)
             if value is None or value['owner'] != session['csrf']:
                 return None
+            if value.get('network') and value['status'] == 'pending':
+                try:
+                    result = transport(dict(action='outbound_status', id=identifier))
+                    value.update(status=result['status'], message=result['message'])
+                except (OSError, RuntimeError):
+                    pass
             return dict(status=value['status'], message=value['message'])
 
 
@@ -76,6 +83,8 @@ def create_app(auth=None, transport=rpc):
         if 'csrf' not in session:
             session['csrf'] = secrets.token_urlsafe(32)
         if request.method == 'POST':
+            if request.endpoint != 'cover_page' and (request.content_length or 0) > 8192:
+                abort(413)
             if request.headers.get('Origin') not in (None, 'https://' + auth['domain']):
                 app.logger.warning('Form rejected: unexpected Origin header')
                 return render_template('request_origin.html'), 403
@@ -108,6 +117,18 @@ def create_app(auth=None, transport=rpc):
                 return redirect(url_for('login'))
             return function(*args, **kwargs)
         return wrapped
+
+    @app.context_processor
+    def appearance_context():
+        return dict(panel_newyear=session.get('newyear', False))
+
+    def sync_appearance():
+        try:
+            value = transport(dict(action='appearance_get')).get('newyear', False)
+            if session.get('newyear') != value:
+                session['newyear'] = value
+        except (OSError, RuntimeError):
+            pass
 
     @app.route(prefix + '/login', methods=['GET', 'POST'])
     def login():
@@ -166,6 +187,7 @@ def create_app(auth=None, transport=rpc):
     @app.get(prefix + '/')
     @login_required
     def index():
+        sync_appearance()
         try:
             clients = transport(dict(action='list'))
         except (OSError, RuntimeError):
@@ -188,6 +210,72 @@ def create_app(auth=None, transport=rpc):
             return jsonify(transport(dict(action='statistics')))
         except (OSError, RuntimeError):
             return jsonify(error='Statistics unavailable'), 503
+
+    @app.route(prefix + '/network', methods=['GET', 'POST'])
+    @login_required
+    def network_page():
+        if request.method == 'POST':
+            try:
+                outbound = str(ipaddress.IPv4Address(request.form.get('outbound', '').strip()))
+                if not ipaddress.IPv4Address(outbound).is_global:
+                    raise ValueError()
+            except ValueError:
+                abort(400)
+            # A durable operation ID is mandatory for destructive network work.
+            if not request.form.get('operation_id'):
+                abort(400)
+            return mutate(dict(action='outbound_start', outbound=outbound))
+        sync_appearance()
+        try:
+            info = transport(dict(action='outbound_info'))
+        except (OSError, RuntimeError):
+            return render_template('error.html'), 503
+        return render_template('network.html', info=info, operation=operation_result(request.args.get('operation', '')))
+
+    @app.get(prefix + '/network-status/<uuid:identifier>')
+    @login_required
+    def network_status(identifier):
+        try:
+            return jsonify(transport(dict(action='outbound_status', id=str(identifier))))
+        except (OSError, RuntimeError):
+            return jsonify(error='Operation unavailable'), 503
+
+    @app.route(prefix + '/cover', methods=['GET', 'POST'])
+    @login_required
+    def cover_page():
+        sync_appearance()
+        error = None
+        if request.method == 'POST':
+            html = request.form.get('html', '')
+            if not html.strip() or len(html.encode('utf-8')) > 262144 or any(ord(c) < 32 and c not in '\r\n\t' for c in html):
+                error = 'Введите HTML размером до 256 КиБ без управляющих символов.'
+            else:
+                try:
+                    transport(dict(action='cover_save', html=html))
+                    flash('Сайт-заглушка сохранён. VPN и ключи не изменены.')
+                    return redirect(url_for('cover_page'), code=303)
+                except (OSError, RuntimeError):
+                    error = 'Не удалось сохранить страницу. Прежний файл сохранён при ошибке записи.'
+        else:
+            try:
+                html = transport(dict(action='cover_get'))['html']
+            except (OSError, RuntimeError, KeyError):
+                return render_template('error.html'), 503
+        return render_template('cover.html', html=html, error=error, domain=auth['domain']), 400 if error else 200
+
+    @app.route(prefix + '/appearance', methods=['GET', 'POST'])
+    @login_required
+    def appearance_page():
+        if request.method == 'POST':
+            try:
+                result = transport(dict(action='appearance_save', newyear=request.form.get('newyear') == 'on'))
+                session['newyear'] = result['newyear']
+            except (OSError, RuntimeError):
+                return render_template('error.html'), 503
+            flash('Оформление сохранено.')
+            return redirect(url_for('appearance_page'), code=303)
+        sync_appearance()
+        return render_template('appearance.html')
 
     @app.post(prefix + '/add')
     @login_required
@@ -213,13 +301,18 @@ def create_app(auth=None, transport=rpc):
                         abort(503)
                     operations.pop(completed)
                 operations[identifier] = dict(owner=session['csrf'], status='pending', message='Применяем изменения…')
+                if message['action'] == 'outbound_start':
+                    operations[identifier]['network'] = True
+                    message['id'] = identifier
         try:
             transport(message)
             if message['action'] == 'add':
                 notice = f'Ключ «{message["name"]}» создан. Ссылка и QR доступны в списке ниже.'
+            elif message['action'] == 'outbound_start':
+                notice = 'Проверяем новый адрес. VPN может кратко переподключиться…'
             else:
                 notice = 'Изменения применены. VPN-соединения могут переподключиться.'
-            status = 'success'
+            status = 'pending' if message['action'] == 'outbound_start' else 'success'
         except (OSError, RuntimeError):
             notice = 'Не удалось подтвердить применение. Проверьте список ключей и журнал vless-admin перед повтором.'
             status = 'error'

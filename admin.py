@@ -27,6 +27,7 @@ from traffic_stats import TrafficStore, query_snapshot
 STATE = Path('/var/lib/vless-optimized')
 CONFIG = Path('/usr/local/etc/xray/config.json')
 SOCKET = '/run/vless-admin/control.sock'
+COVER = Path('/var/www/vless-cover/index.html')
 
 
 def load(path):
@@ -48,18 +49,21 @@ def validate_clients(clients):
 
 
 class Manager:
-    def __init__(self, state=STATE, config=CONFIG, runner=subprocess.run, auth_path='/etc/vless-panel/admin.json'):
+    def __init__(self, state=STATE, config=CONFIG, runner=subprocess.run, auth_path='/etc/vless-panel/admin.json', cover=COVER):
         self.state, self.config, self.runner = Path(state), Path(config), runner
         self.auth_path = Path(auth_path)
+        self.cover = Path(cover)
         self.thread_lock = threading.RLock()
 
-    def collect_stats(self):
+    def collect_stats(self, strict=False):
         store = TrafficStore(self.state / 'traffic.sqlite3')
         try:
             epoch, values = query_snapshot()
             store.collect([c['id'] for c in self.initialize()], epoch, values)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             store.failed()
+            if strict:
+                raise
 
     def initialize(self):
         target = self.state / 'clients.json'
@@ -101,6 +105,8 @@ class Manager:
             raise
 
     def recover(self):
+        from network_transaction import OutboundTransaction
+        OutboundTransaction(self).recover()
         transaction = self.state / 'pending.json'
         if transaction.exists():
             old = load(transaction)
@@ -111,6 +117,17 @@ class Manager:
 
     def dispatch(self, request):
         with self.thread_lock:
+            if request.get('action') == 'outbound_info':
+                settings = validate(load(self.state / 'settings.json'))
+                result = {k: settings[k] for k in ('inbound_ip', 'outbound_ip')}
+                job = self.state / 'outbound-job.json'
+                result['job'] = load(job) if job.exists() else None
+                return result
+            if request.get('action') == 'outbound_status':
+                # Atomic root-owned job status is readable while the worker holds
+                # the global lock; it contains no credentials or arbitrary paths.
+                from change_outbound import job_status
+                return job_status(self, request['id'])
             return self._locked_dispatch(request)
 
     def _locked_dispatch(self, request):
@@ -123,6 +140,34 @@ class Manager:
             return self._dispatch(request)
 
     def _dispatch(self, request):
+        self.recover()
+        if request.get('action') == 'outbound_start':
+            from change_outbound import queue_change
+            return queue_change(self, request['outbound'], request['id'])
+        if request.get('action') == 'cover_get':
+            return dict(html=self.cover.read_text(encoding='utf-8'))
+        if request.get('action') == 'cover_save':
+            value = request.get('html')
+            if (not isinstance(value, str) or not value.strip() or len(value.encode('utf-8')) > 262144 or
+                    any(ord(c) < 32 and c not in '\r\n\t' for c in value)):
+                raise ValueError('HTML must contain 1–262144 UTF-8 bytes without control characters.')
+            backups = self.state / 'backups'
+            backups.mkdir(mode=0o700, exist_ok=True)
+            fd, backup = tempfile.mkstemp(prefix='cover-', suffix='.html', dir=backups)
+            with os.fdopen(fd, 'wb') as file:
+                file.write(self.cover.read_bytes())
+                file.flush()
+                os.fsync(file.fileno())
+            write(self.cover, value, private=False)
+            return dict(ok=True)
+        if request.get('action') in ('appearance_get', 'appearance_save'):
+            settings = validate(load(self.state / 'settings.json'))
+            if request['action'] == 'appearance_save':
+                if type(request.get('newyear')) is not bool:
+                    raise ValueError('Invalid theme.')
+                settings['panel_newyear'] = request['newyear']
+                write(self.state / 'settings.json', settings)
+            return dict(newyear=settings.get('panel_newyear', False))
         if request.get('action') == 'collect_stats':
             self.collect_stats()
             return dict(ok=True)
@@ -174,8 +219,7 @@ class Manager:
 def serve():
     expected_uid = pwd.getpwnam('vless-panel').pw_uid
     manager = Manager()
-    manager.recover()
-    manager.initialize()
+    manager.dispatch(dict(action='list'))
     def collect_loop():
         while True:
             try:
@@ -197,10 +241,13 @@ def serve():
                 if uid not in (0, expected_uid):
                     continue
                 try:
-                    raw = conn.makefile('rb').readline(8193)
-                    if len(raw) > 8192 or not raw.endswith(b'\n'):
+                    raw = conn.makefile('rb').readline(1_600_001)
+                    if len(raw) > 1_600_000 or not raw.endswith(b'\n'):
                         raise ValueError('Request too large.')
-                    response = dict(result=manager.dispatch(json.loads(raw)))
+                    request = json.loads(raw)
+                    if len(raw) > 8192 and request.get('action') != 'cover_save':
+                        raise ValueError('Request too large.')
+                    response = dict(result=manager.dispatch(request))
                 except (ValueError, KeyError, TypeError):
                     response = dict(error='Invalid request or key.')
                 except Exception:

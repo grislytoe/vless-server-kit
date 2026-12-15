@@ -8,15 +8,20 @@ main() {
     umask 077
     die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
     UPDATE=false
+    CHANGE_OUTBOUND=false
+    NEW_OUTBOUND=""
     for arg in "$@"; do
         case "$arg" in
             --update) UPDATE=true ;;
-            *) die "Unknown option: $arg (supported: --update)" ;;
+            --change-outbound) CHANGE_OUTBOUND=true ;;
+            --change-outbound=*) CHANGE_OUTBOUND=true; NEW_OUTBOUND=${arg#--change-outbound=} ;;
+            *) die "Unknown option: $arg (supported: --update, --change-outbound[=IP])" ;;
         esac
     done
+    [[ "$UPDATE" != true || "$CHANGE_OUTBOUND" != true ]] || die "Choose update or IP change, not both."
     [[ $EUID -eq 0 ]] || die 'Run through sudo bash or from a root SSH session.'
     [[ -d /run/systemd/system ]] || die 'A full Ubuntu/Debian VPS with systemd is required.'
-    if [[ "$UPDATE" == true ]]; then
+    if [[ "$UPDATE" == true || "$CHANGE_OUTBOUND" == true ]]; then
         [[ -f /var/lib/vless-optimized/settings.json ]] || die 'No managed VPN found; update refused.'
     fi
     # shellcheck source=/dev/null
@@ -44,6 +49,12 @@ main() {
     tar -xzf "$WORK/kit.tar.gz" --strip-components=1 -C "$WORK"
     cd "$WORK"
     sha256sum --strict -c SHA256SUMS
+    if [[ "$CHANGE_OUTBOUND" == true ]]; then
+        change_args=()
+        [[ -z "$NEW_OUTBOUND" ]] || change_args=(--outbound "$NEW_OUTBOUND")
+        python3 change_outbound.py "${change_args[@]}"
+        return
+    fi
     if [[ "$UPDATE" == true ]]; then
         bash install.sh --update
         return
