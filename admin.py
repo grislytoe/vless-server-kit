@@ -79,6 +79,14 @@ class Manager:
             os.chown(self.config, 0, grp.getgrnam('xray').gr_gid)
             os.chmod(self.config, 0o640)
 
+    def restart_xray(self):
+        # Validated admin changes/rollback are intentional starts, not crashes.
+        # Clear their accumulated limit; systemd's automatic crash loop remains
+        # bounded by the unit's unchanged StartLimit/Restart settings.
+        self.runner(['systemctl', 'reset-failed', 'xray'], check=True, capture_output=True, timeout=10)
+        self.runner(['systemctl', 'restart', 'xray'], check=True, capture_output=True, timeout=30)
+        self.runner(['systemctl', 'is-active', '--quiet', 'xray'], check=True, timeout=10)
+
     def apply(self, clients):
         """A durable journal recovers crashes between config and state replacement."""
         validate_clients(clients)
@@ -96,8 +104,7 @@ class Manager:
             self.collect_stats()
             self._install_config(new_config)
             # Restart deliberately closes existing streams, so revocation is immediate.
-            self.runner(['systemctl', 'restart', 'xray'], check=True, capture_output=True, timeout=30)
-            self.runner(['systemctl', 'is-active', '--quiet', 'xray'], check=True, timeout=10)
+            self.restart_xray()
             write(self.state / 'clients.json', clients)
             transaction.unlink()
         except Exception:
@@ -112,7 +119,7 @@ class Manager:
             old = load(transaction)
             self._install_config(old['config'])
             write(self.state / 'clients.json', validate_clients(old['clients']))
-            self.runner(['systemctl', 'restart', 'xray'], check=True, capture_output=True, timeout=30)
+            self.restart_xray()
             transaction.unlink()
 
     def dispatch(self, request):

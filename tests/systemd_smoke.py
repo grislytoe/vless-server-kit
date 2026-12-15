@@ -232,6 +232,14 @@ server {{
             status, html = request('GET', '/')
             assert status == 200, status
             csrf = re.search(rb'name="csrf" value="([^"]+)"', html)[1].decode()
+            # One permitted start in a minute: consecutive validated key changes
+            # must not trip the crash-loop limiter and leave the VPN stopped.
+            limit = Path('/etc/systemd/system/xray.service.d/ci-start-limit.conf')
+            limit.parent.mkdir(parents=True, exist_ok=True)
+            limit.write_text('[Unit]\nStartLimitIntervalSec=60\nStartLimitBurst=1\n')
+            run('systemctl', 'daemon-reload')
+            run('systemctl', 'reset-failed', 'xray')
+            run('systemctl', 'restart', 'xray')
             assert request('POST', '/add', dict(csrf=csrf, name='Service test'))[0] == 303
             keys = rpc(dict(action='list'))
             assert len(keys) == 2
@@ -241,6 +249,10 @@ server {{
             assert not rpc(dict(action='list'))[0]['active']
             assert request('POST', '/key/' + keys[1]['id'] + '/delete', dict(csrf=csrf))[0] == 303
             assert json.loads((directory / 'config.json').read_text())['inbounds'][0]['settings']['clients'] == []
+            run('systemctl', 'is-active', '--quiet', 'xray')
+            limit.unlink()
+            run('systemctl', 'daemon-reload')
+            print('PASS: consecutive key changes survive StartLimitBurst=1; automatic crash policy unchanged.')
             new_password = secrets.token_urlsafe(32)
             assert request('POST', '/password', dict(csrf=csrf, current_password='wrong',
                            new_password=new_password, confirmation=new_password))[0] == 400
@@ -262,6 +274,8 @@ server {{
         raise
     finally:
         subprocess.run(['systemctl', 'stop', 'vless-panel', 'vless-admin', 'xray'], check=False)
+        Path('/etc/systemd/system/xray.service.d/ci-start-limit.conf').unlink(missing_ok=True)
+        subprocess.run(['systemctl', 'daemon-reload'], check=False)
 
 
 if __name__ == '__main__':

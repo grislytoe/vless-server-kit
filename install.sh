@@ -172,7 +172,10 @@ cleanup() {
         elif systemctl cat nginx.service >/dev/null 2>&1; then
             systemctl stop nginx || true
         fi
-        if [[ "$XRAY_ACTIVE" == true ]]; then systemctl restart xray || true; fi
+        if [[ "$XRAY_ACTIVE" == true ]]; then
+            systemctl reset-failed xray || true
+            systemctl restart xray || true
+        fi
         if [[ "$ADMIN_ACTIVE" == true ]]; then systemctl restart vless-admin || true; fi
         if [[ "$PANEL_ACTIVE" == true ]]; then systemctl restart vless-panel || true; fi
         printf 'Installed packages/certificates and persistent credentials are retained for retry.\n' >&2
@@ -333,6 +336,7 @@ UNIT
 install -m 644 "$WORK/xray.service" "$UNIT"
 systemctl daemon-reload
 systemctl enable xray
+systemctl reset-failed xray
 systemctl restart xray
 sleep 2
 systemctl is-active --quiet xray || die 'Xray is not active; inspect journalctl -u xray.'

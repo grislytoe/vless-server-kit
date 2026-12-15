@@ -49,8 +49,7 @@ class OutboundTransaction:
         return True
 
     def restart(self):
-        self.manager.runner(['systemctl', 'restart', 'xray'], check=True, capture_output=True, timeout=30)
-        self.manager.runner(['systemctl', 'is-active', '--quiet', 'xray'], check=True, timeout=10)
+        self.manager.restart_xray()
 
     def protected(self):
         paths = [self.state / name for name in ('credentials.json', 'clients.json',
