@@ -4,7 +4,7 @@ Real installer, services, TLS, Xray, stats, files and key identity. Provider DNS
 APT inventory refresh and ACME are substituted with a loopback fixture; this is
 not a test of public DNS/certificate issuance or a deployment on a user's VPS.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -158,6 +159,11 @@ def panel_probe(settings, password):
 def main():
     settings = guarded()
     run('systemctl', 'stop', 'vless-panel', 'vless-admin', 'xray')
+    # This separate scenario performs three real logins. Do not inherit the
+    # preceding smoke scenario's failed/valid attempts and hit its durable limit.
+    # Production rate limiting stays enabled throughout the updater tests.
+    with closing(sqlite3.connect('/var/lib/vless-panel/security.sqlite3')) as db, db:
+        db.execute('DELETE FROM attempts')
     run('apt-get', 'install', '-y', 'certbot', 'qrencode')
     settings.update(port=443, fallback_port=26869)
     write(STATE / 'settings.json', settings)
