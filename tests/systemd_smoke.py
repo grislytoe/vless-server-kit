@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -125,6 +126,18 @@ def main():
         assert (cover / 'index.html').read_text() == '<h1>Managed cover</h1>'
         rpc(dict(action='appearance_save', newyear=True))
         assert rpc(dict(action='appearance_get'))['newyear'] is True
+        # Launch through the actual restricted root broker, not the test process.
+        # The public preflight must reject this loopback lab without changing it.
+        identifier = str(uuid.uuid4())
+        assert rpc(dict(action='outbound_start', outbound='8.8.4.4', id=identifier))['ok']
+        for _ in range(100):
+            job = rpc(dict(action='outbound_status', id=identifier))
+            if job['status'] != 'pending':
+                break
+            time.sleep(0.1)
+        assert job['status'] == 'error', job
+        assert json.loads((state / 'settings.json').read_text())['outbound_ip'] == previous_settings['outbound_ip']
+        assert not (state / 'pending-outbound.json').exists()
         print('PASS: real systemd SIGKILL/boot recovery, cover permissions and persisted theme.')
         with tempfile.TemporaryDirectory(prefix='vless-service-') as tmp:
             root = Path(tmp)
