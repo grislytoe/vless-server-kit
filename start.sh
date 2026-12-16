@@ -39,8 +39,8 @@ main() {
         apt-get install -y ca-certificates curl python3 iproute2 util-linux tar coreutils
     fi
     # Release snapshot: promoted only after real Linux service/browser checks pass.
-    REVISION=9d3758abe778bf484c2c311fb92ecbf234ec1728
-    ARCHIVE_SHA256=64b1adcfa8b804b825401356538fe0136db58edb77184456cfd29e6147a52b25
+    REVISION=fada70ec84a9aa16f7dc0f43a27a307bd421d921
+    ARCHIVE_SHA256=18a6f2c5d915de97086749079f6408961cc168e67cc9f03173e64b62726ca454
     WORK=$(mktemp -d /tmp/vless-release.XXXXXXXX)
     trap '[[ "$WORK" == /tmp/vless-release.* ]] && rm -rf -- "$WORK"' EXIT
     curl --proto '=https' --tlsv1.2 -fSL --retry 3 --connect-timeout 15 --max-time 180 \
