@@ -3,6 +3,10 @@
 Uses a real Nginx fallback. No VPS or public listener; throw-away test credentials.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from statistics import median
+import asyncio
+import os
 from contextlib import ExitStack
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +29,7 @@ from traffic_stats import TrafficStore, query_snapshot
 from admin import Manager
 from network_transaction import OutboundTransaction
 from config import client_url
+from limiter import listen
 
 
 PAYLOAD = bytes(range(256)) * 16384  # 4 MiB, exact digest checked in both directions.
@@ -37,9 +42,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         SOURCES.append(self.client_address[0])
         self.send_response(200)
-        self.send_header("Content-Length", str(len(PAYLOAD)))
+        repeats = 4 if self.path.endswith('?bench') else 1
+        self.send_header("Content-Length", str(len(PAYLOAD) * repeats))
         self.end_headers()
-        self.wfile.write(PAYLOAD)
+        for _ in range(repeats):
+            self.wfile.write(PAYLOAD)
 
     def do_POST(self):
         SOURCES.append(self.client_address[0])
@@ -90,6 +97,7 @@ def main():
     p.add_argument("--xray", required=True)
     p.add_argument("--nginx", required=True)
     p.add_argument("--openssl", required=True)
+    p.add_argument("--benchmark", action="store_true", help="Local loopback throughput only")
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="vless-integration-", dir=Path(__file__).resolve().parent) as tmp, ExitStack() as stack:
         root = Path(tmp)
@@ -249,6 +257,85 @@ def main():
             assert subprocess.run(other_curl + [url], capture_output=True, check=True).stdout == PAYLOAD
             epoch, values = sample()
             store.collect([c['uuid'], other['uuid']], epoch, values)
+            def benchmark(label, command):
+                # Median of three warm runs, 16 MiB per transfer. Exclude curl
+                # startup and stdout handling from the single-stream measurement.
+                def fetch():
+                    timing = subprocess.run(command + ['-o', os.devnull, '-w', '%{time_total} %{size_download}',
+                        url + '?bench'], capture_output=True, check=True, text=True).stdout.split()
+                    assert int(timing[1]) == len(PAYLOAD) * 4
+                    return float(timing[0])
+                fetch()
+                size = len(PAYLOAD) * 4 * 8 / 1e6
+                single = median(size / fetch() for _ in range(3))
+                parallel = []
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    for _ in range(3):
+                        start_time = time.monotonic()
+                        list(pool.map(lambda _: fetch(), range(4)))
+                        parallel.append(4 * size / (time.monotonic() - start_time))
+                print(f'Loopback {label}: 1 stream {single:.1f}, 4 combined {median(parallel):.1f} Mbps')
+            if args.benchmark:
+                benchmark('direct HTTP', ['curl', '--noproxy', '*', '-fsS', '--max-time', '15'])
+                benchmark('stock XHTTP', other_curl)
+            # Limit one UUID across parallel requests, keep the other direct.
+            stop(server)
+            capped = server_config(s, c, [dict(clients[0], limit_mbps=16), clients[1]],
+                                   stats_address=f'127.0.0.1:{api_port}')
+            capped['outbounds'][0] = server_cfg['outbounds'][0]
+            relay_port = available_port()
+            capped['outbounds'][1]['settings']['port'] = relay_port
+            if os.name == 'nt':
+                return_port = available_port()
+                capped['inbounds'][1].update(listen='127.0.0.1', port=return_port)
+                def connect():
+                    return asyncio.open_connection('127.0.0.1', return_port)
+            else:
+                unix_path = str(root / 'return.sock')
+                capped['inbounds'][1]['listen'] = unix_path
+                def connect():
+                    return asyncio.open_unix_connection(unix_path)
+            write(root / 'server.json', capped)
+            async def measure():
+                nonlocal server
+                relay = await listen(capped, connect, relay_port)
+                async with relay:
+                    server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
+                    wait_port(s['port'], server)
+                    def transfer(command, upload=False):
+                        if upload:
+                            return subprocess.run(command + ['--data-binary', '@-', url], input=PAYLOAD,
+                                                  check=True, capture_output=True).stdout
+                        return subprocess.run(command + [url], check=True, capture_output=True).stdout
+                    # Warm both clients, then time the same payload and destination.
+                    await asyncio.to_thread(udp_probe, socks, resolvers=('127.0.0.1',), dns_port=dns_port)
+                    if args.benchmark:
+                        await asyncio.to_thread(benchmark, 'unlimited XHTTP with another key capped', other_curl)
+                    started = time.monotonic()
+                    limited_tasks = [asyncio.create_task(asyncio.to_thread(transfer, curl)) for _ in range(2)]
+                    assert await asyncio.to_thread(transfer, other_curl) == PAYLOAD
+                    assert time.monotonic() - started < 2, 'Unrestricted UUID unexpectedly slowed'
+                    results = await asyncio.gather(*limited_tasks)
+                    elapsed = time.monotonic() - started
+                    assert results == [PAYLOAD] * 2 and SOURCES[-3:] == ['127.0.0.2'] * 3
+                    down = 16 * len(PAYLOAD) / elapsed / 1e6
+                    started = time.monotonic()
+                    assert await asyncio.to_thread(transfer, curl, True) == hashlib.sha256(PAYLOAD).hexdigest().encode()
+                    up = 8 * len(PAYLOAD) / (time.monotonic() - started) / 1e6
+                    print(f'16 Mbps limit: combined download {down:.2f} Mbps, upload {up:.2f} Mbps')
+                    assert 7 < down < 17 and 7 < up < 17
+                    _, usage = sample()
+                    assert set(usage) == {c['uuid'], other['uuid']}
+                    assert usage[c['uuid']]['downlink'] >= 2 * len(PAYLOAD)
+                    assert usage[other['uuid']]['downlink'] >= len(PAYLOAD)
+                    blocked = await asyncio.to_thread(subprocess.run, curl + ['--max-time', '4',
+                        f'http://127.0.0.1:{private_port}/data'], capture_output=True)
+                    assert blocked.returncode != 0
+                    stop(server)
+            asyncio.run(measure())
+            write(root / 'server.json', server_cfg)
+            server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
+            wait_port(s['port'], server)
             # Exercise the production transaction with real core restarts, existing
             # clients and persistent traffic. Only network preflight and public exit
             # services are replaced with deterministic loopback checks on this lab.

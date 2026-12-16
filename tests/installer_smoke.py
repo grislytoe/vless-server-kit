@@ -193,7 +193,7 @@ def main():
     write_auth(auth_path, auth)
     credentials = json.loads((STATE / 'credentials.json').read_text())
     clients = json.loads((STATE / 'clients.json').read_text())
-    active = dict(id=str(uuid.uuid4()), name='Existing updater client', active=True, created='2026-12-15T00:00:00Z')
+    active = dict(id=str(uuid.uuid4()), name='Existing updater client', active=True, limit_mbps=20, created='2026-12-15T00:00:00Z')
     clients.append(active)
     write(STATE / 'clients.json', clients)
     link = client_url(settings, dict(credentials, uuid=active['id']), active['name'])

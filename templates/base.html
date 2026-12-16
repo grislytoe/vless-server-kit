@@ -3,8 +3,11 @@
 <title>VPN · Управление</title><link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}">
 <script src="{{ url_for('static', filename='panel.js') }}" defer></script></head>
 <body{% if panel_newyear %} class="newyear"{% endif %}><main>
-{% if panel_newyear %}<p class="seasonal" aria-hidden="true">✦ С наступающим Новым годом ✦</p>{% endif %}
+<p class="seasonal" aria-hidden="true"{% if not panel_newyear %} hidden{% endif %}>✦ С наступающим Новым годом ✦</p>
 {% if session.authenticated %}<nav class="panel-nav" aria-label="Разделы панели">
-{% for endpoint, label in [('index', 'Ключи'), ('network_page', 'Сеть'), ('cover_page', 'Сайт-заглушка'), ('appearance_page', 'Оформление')] %}<a href="{{ url_for(endpoint) }}"{% if request.endpoint == endpoint %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-</nav>{% endif %}
+{% for endpoint, label in [('index', 'Ключи'), ('network_page', 'Сеть'), ('cover_page', 'Сайт-заглушка')] %}<a href="{{ url_for(endpoint) }}"{% if request.endpoint == endpoint %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+<form class="theme-form" action="{{ url_for('appearance_page') }}" method="post">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<button type="submit" class="theme-toggle" role="switch" aria-checked="{{ 'true' if panel_newyear else 'false' }}" name="newyear" value="{{ 'off' if panel_newyear else 'on' }}">Новогодняя тема<span aria-hidden="true"></span></button>
+</form></nav><p class="theme-error" role="alert" hidden></p>{% endif %}
 {% block content %}{% endblock %}</main></body></html>

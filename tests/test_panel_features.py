@@ -62,11 +62,14 @@ class PanelFeatureTests(unittest.TestCase):
         for path in ('/network', '/cover', '/appearance'):
             self.assertEqual(self.get(path).status_code, 302)
         self.login()
-        for path in ('/', '/network', '/cover', '/appearance'):
+        self.assertEqual(self.get('/appearance').status_code, 303)
+        for path in ('/', '/network', '/cover'):
             result = self.get(path)
             self.assertEqual(result.status_code, 200)
             self.assertIn('Сайт-заглушка', result.get_data(as_text=True))
             self.assertIn('aria-current="page"', result.get_data(as_text=True))
+            self.assertIn('role="switch"', result.get_data(as_text=True))
+            self.assertNotIn('>Оформление</a>', result.get_data(as_text=True))
 
     def test_network_is_async_session_owned_and_rejects_bad_ips_and_csrf(self):
         self.login()

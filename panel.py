@@ -272,10 +272,9 @@ def create_app(auth=None, transport=rpc):
                 session['newyear'] = result['newyear']
             except (OSError, RuntimeError):
                 return render_template('error.html'), 503
-            flash('Оформление сохранено.')
-            return redirect(url_for('appearance_page'), code=303)
-        sync_appearance()
-        return render_template('appearance.html')
+            if request.headers.get('Accept') == 'application/json':
+                return jsonify(newyear=session['newyear'])
+        return redirect(url_for('index'), code=303)
 
     @app.post(prefix + '/add')
     @login_required
@@ -308,6 +307,9 @@ def create_app(auth=None, transport=rpc):
             transport(message)
             if message['action'] == 'add':
                 notice = f'Ключ «{message["name"]}» создан. Ссылка и QR доступны в списке ниже.'
+            elif message['action'] == 'limit':
+                rate = message['limit_mbps']
+                notice = f'Ограничение сохранено. До {rate} Мбит/с в каждом направлении.' if rate else 'Ограничение снято.'
             elif message['action'] == 'outbound_start':
                 notice = 'Проверяем новый адрес. VPN может кратко переподключиться…'
             else:
@@ -326,6 +328,15 @@ def create_app(auth=None, transport=rpc):
     @app.post(prefix + '/key/<uuid:key_id>/<action>')
     @login_required
     def update(key_id, action):
+        if action == 'limit':
+            enabled = request.form.get('enabled')
+            raw = request.form.get('limit_mbps', '')
+            if enabled == 'on':
+                if not (1 <= len(raw) <= 5 and raw.isascii() and raw.isdigit() and 1 <= int(raw) <= 10000):
+                    abort(400)
+            elif enabled is not None or raw:
+                abort(400)
+            return mutate(dict(action='limit', id=str(key_id), limit_mbps=int(raw) if enabled else 0))
         if action not in ('deactivate', 'delete'):
             abort(404)
         return mutate(dict(action=action, id=str(key_id)))

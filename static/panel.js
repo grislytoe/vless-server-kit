@@ -70,7 +70,39 @@ async function resumeNetworkJob() {
   setTimeout(resumeNetworkJob, 3000);
 }
 resumeNetworkJob();
+document.addEventListener('change', event => {
+  if (!event.target.matches('.speed-check input')) return;
+  const field = event.target.form.elements.limit_mbps;
+  field.disabled = !event.target.checked;
+  if (!field.disabled) field.focus();
+});
+
 document.addEventListener('submit', async (event) => {
+  if (event.target.matches('.theme-form')) {
+    event.preventDefault();
+    const button = event.target.querySelector('button');
+    if (button.disabled) return;
+    const error = document.querySelector('.theme-error');
+    error.hidden = true;
+    button.disabled = true;
+    const data = new FormData(event.target);
+    data.set('newyear', button.value);
+    try {
+      const response = await fetch(event.target.action, {method: 'POST', body: data,
+        credentials: 'same-origin', headers: {Accept: 'application/json'}});
+      if (!response.ok) throw new Error();
+      const {newyear} = await response.json();
+      if (typeof newyear !== 'boolean') throw new Error();
+      button.setAttribute('aria-checked', String(newyear));
+      button.value = newyear ? 'off' : 'on';
+      document.body.classList.toggle('newyear', newyear);
+      document.querySelector('.seasonal').hidden = !newyear;
+    } catch {
+      error.textContent = 'Не удалось подтвердить смену темы. Обновите страницу для проверки.';
+      error.hidden = false;
+    } finally { button.disabled = false; }
+    return;
+  }
   const message = event.target.dataset.confirm;
   if (message && !window.confirm(message)) { event.preventDefault(); return; }
   const form = event.target;
@@ -83,6 +115,8 @@ document.addEventListener('submit', async (event) => {
   const data = new FormData(form);
   data.set('operation_id', id);
   document.querySelectorAll('button').forEach(button => { button.disabled = true; });
+  const progress = form.querySelector('[role="status"]');
+  if (progress) progress.textContent = 'Применяем ограничение…';
   status.textContent = 'Применяем изменения. Соединение может кратко прерваться…';
   // Send exactly once: restarting Xray can destroy this HTTP response after
   // the mutation succeeds. Poll a session-owned operation ID instead of retrying.
@@ -110,11 +144,16 @@ document.addEventListener('submit', async (event) => {
         document.getElementById('client-count').replaceWith(count);
       } else continue;
       status.textContent = result.message;
+      if (progress) {
+        const feedback = Array.from(document.querySelectorAll('.speed-form')).find(f => f.action === form.action);
+        if (feedback) feedback.querySelector('[role="status"]').textContent = result.message;
+      }
       if (result.status === 'success' && form.matches('.add')) form.reset();
       delete form.dataset.pending;
       document.querySelectorAll('button').forEach(button => { button.disabled = false; });
       return;
     } catch { /* Wait for the management connection to recover. */ }
   }
+  if (progress) progress.textContent = 'Не удалось подтвердить результат. Обновите страницу.';
   status.textContent = 'Не удалось подтвердить результат. Проверьте состояние операции перед повтором. При смене IP откройте раздел «Сеть» или журнал службы по SSH.';
 });

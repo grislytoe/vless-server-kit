@@ -26,7 +26,7 @@ class UpdateTests(unittest.TestCase):
         write(self.root / 'settings.json', settings)
         write(self.root / 'credentials.json', credentials)
         write(self.root / 'clients.json', [dict(id=credentials['uuid'], name='Revoked', active=False),
-            dict(id=str(uuid.uuid4()), name='iPhone', active=True)])
+            dict(id=str(uuid.uuid4()), name='iPhone', active=True, limit_mbps=30)])
         write(self.account, dict(username='admin', salt='ab' * 16, password_hash='cd' * 32,
             secret='ef' * 32, domain=settings['domain'], panel_path=settings['panel_path']))
         self.before = capture(self.root, self.account)
@@ -46,6 +46,10 @@ class UpdateTests(unittest.TestCase):
                 after[section][key] = value
                 with self.assertRaises(ValueError):
                     verify(self.before, after)
+        after = copy.deepcopy(self.before)
+        after['clients'][1].pop('limit_mbps')
+        with self.assertRaises(ValueError):
+            verify(self.before, after)
         after = copy.deepcopy(self.before)
         after['clients'][0]['active'] = True
         with self.assertRaises(ValueError):

@@ -97,6 +97,18 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.post('/logout', dict(csrf=self.csrf())).status_code, 303)
         self.assertEqual(self.get('/').status_code, 302)
 
+    def test_set_limit_checks_session_csrf_range_and_disable(self):
+        path = f'/key/{self.keys[0]["id"]}/limit'
+        self.login()
+        self.assertEqual(self.get('/').get_data(as_text=True).count('class="speed-form"'), 1)
+        self.assertEqual(self.post(path, dict(enabled='on', limit_mbps='10')).status_code, 403)
+        for rate in ('', '0', '-1', '1.5', '1e2', '10001', 'true'):
+            self.assertEqual(self.post(path, dict(csrf=self.csrf(), enabled='on', limit_mbps=rate)).status_code, 400)
+        for rate in (1, 10000, 0):
+            fields = dict(enabled='on', limit_mbps=str(rate)) if rate else {}
+            self.assertEqual(self.post(path, dict(csrf=self.csrf(), **fields)).status_code, 303)
+            self.assertEqual(self.messages[-1], dict(action='limit', id=self.keys[0]['id'], limit_mbps=rate))
+
     def test_login_throttles_and_rejects_wrong_host(self):
         self.get('/login')
         for _ in range(5):

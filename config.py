@@ -72,7 +72,7 @@ def new_credentials(xray):
 def server_config(settings, credentials, clients=None, stats_address='/run/xray-stats/api.sock'):
     s, c = validate(settings), validate_credentials(credentials)
     ids = [c["uuid"]] if clients is None else [str(uuid.UUID(v["id"])) for v in clients if v["active"]]
-    return {
+    result = {
         "stats": {},
         "api": {"tag": "stats-api", "listen": stats_address, "services": ["StatsService"]},
         "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True, "statsUserOnline": True}}},
@@ -90,6 +90,31 @@ def server_config(settings, credentials, clients=None, stats_address='/run/xray-
             "sendThrough": s["outbound_ip"],
             "streamSettings": {"sockopt": {"domainStrategy": "UseIPv4"}}}],
     }
+
+    # Unlimited keys retain the original freedom route and never enter the relay.
+    limited = [v for v in clients or [] if v['active'] and speed_limit(v)]
+    if limited:
+        internal = []
+        rules = []
+        for i, client in enumerate(limited):
+            # Private one-hop tokens are independent of all exported client IDs.
+            token = str(uuid.uuid4())
+            internal.append(dict(id=token))
+            tag = f"limit-{i}-{speed_limit(client)}"
+            result['outbounds'].append(dict(tag=tag, protocol='vless',
+                settings=dict(address='127.0.0.1', port=26870, id=token, encryption='none')))
+            rules.append(dict(inboundTag=['vless-xhttp'], user=[client['id']], outboundTag=tag))
+        result['routing'] = dict(rules=rules)
+        result['inbounds'].append(dict(tag='limit-return', listen='/run/xray-stats/limit.sock',
+            protocol='vless', settings=dict(clients=internal, decryption='none')))
+    return result
+
+
+def speed_limit(client):
+    value = client.get('limit_mbps', 0)
+    if type(value) is not int or not 0 <= value <= 10000:
+        raise ValueError('Invalid speed limit.')
+    return value
 
 
 def client_config(settings, credentials, socks_port=10808, address=None):

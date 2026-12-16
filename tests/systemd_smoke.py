@@ -49,7 +49,7 @@ def main():
     cover = Path('/var/www/vless-cover')
     cover.mkdir(parents=True, mode=0o755)
     (cover / 'index.html').write_text('<h1>Original cover</h1>')
-    for name in ('config.py', 'admin.py', 'panel.py', 'panel_setup.py', 'security_state.py', 'traffic_stats.py', 'network_transaction.py', 'change_outbound.py', 'preflight.py', 'probe.py', 'update_guard.py'):
+    for name in ('limiter.py', 'config.py', 'admin.py', 'panel.py', 'panel_setup.py', 'security_state.py', 'traffic_stats.py', 'network_transaction.py', 'change_outbound.py', 'preflight.py', 'probe.py', 'update_guard.py'):
         shutil.copyfile(base / name, target / name)
     for name in ('templates', 'static'):
         shutil.copytree(base / name, target / name)
@@ -243,6 +243,14 @@ server {{
             assert request('POST', '/add', dict(csrf=csrf, name='Service test'))[0] == 303
             keys = rpc(dict(action='list'))
             assert len(keys) == 2
+            path = '/key/' + keys[1]['id'] + '/limit'
+            assert request('POST', path, dict(csrf=csrf, enabled='on', limit_mbps='25'))[0] == 303
+            assert Path('/run/xray-stats/limit.sock').is_socket()
+            limited = rpc(dict(action='list'))
+            assert limited[1]['limit_mbps'] == 25 and limited[1]['link'] == keys[1]['link']
+            assert request('POST', path, dict(csrf=csrf))[0] == 303
+            assert rpc(dict(action='list')) == keys
+            assert not Path('/run/xray-stats/limit.sock').exists()
             status, png = request('GET', '/key/' + keys[1]['id'] + '/qr.png')
             assert status == 200 and png.startswith(b'\x89PNG')
             assert request('POST', '/key/' + keys[0]['id'] + '/deactivate', dict(csrf=csrf))[0] == 303

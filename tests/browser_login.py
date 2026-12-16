@@ -67,6 +67,8 @@ def main():
                                short_id=secrets.token_hex(8), path='/api/v2/session/' + secrets.token_hex(16))
             clients.append(dict(id=key_id, name=message['name'], active=True,
                                 created='2026-11-11', link=client_url(DEFAULTS, credentials, message['name'])))
+        elif message['action'] == 'limit':
+            next(v for v in clients if v['id'] == message['id'])['limit_mbps'] = message['limit_mbps']
         elif message['action'] == 'deactivate':
             next(v for v in clients if v['id'] == message['id'])['active'] = False
         elif message['action'] == 'delete':
@@ -146,6 +148,17 @@ def main():
                             expect(page.locator('[data-stat="total"]')).to_have_text('3.00 МиБ')
                             traffic[0] = 2097152
                             expect(page.locator('[data-stat="total"]')).to_have_text('4.00 МиБ', timeout=15000)
+                            field = page.get_by_role('spinbutton', name='Мбит/с')
+                            expect(field).to_be_disabled()
+                            for limit in (25, 0):
+                                page.get_by_label('Ограничение скорости').set_checked(bool(limit))
+                                if limit:
+                                    field.fill(str(limit))
+                                page.once('dialog', lambda dialog: dialog.accept())
+                                page.get_by_role('button', name='Применить', exact=True).click()
+                                expect(page.locator('#operation-status')).to_contain_text('сохранено' if limit else 'снято')
+                                expect(field).to_have_value(str(limit) if limit else '')
+                                assert clients[0]['limit_mbps'] == limit
                             page.once('dialog', lambda dialog: dialog.accept())
                             page.get_by_role('button', name='Деактивировать', exact=True).click()
                             expect(page.locator('.badge')).to_have_text('Отключён')
@@ -177,14 +190,18 @@ def main():
                             expect(page.get_by_label('HTML-код')).to_have_value(preferences['html'])
                             assert '<h1>Browser cover</h1>' in preferences['html']
                             assert page.evaluate('window.coverExecuted') is None
-                            page.get_by_role('link', name='Оформление', exact=True).click()
-                            page.get_by_label('Включить новогоднее оформление').check()
-                            page.get_by_role('button', name='Сохранить оформление', exact=True).click()
+                            page.get_by_label('HTML-код').fill('unsaved draft')
+                            page.get_by_role('switch', name='Новогодняя тема').click()
                             expect(page.locator('body')).to_have_class('newyear')
+                            expect(page.get_by_label('HTML-код')).to_have_value('unsaved draft')
                             page.set_viewport_size(dict(width=390, height=844))
                             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                             page.get_by_role('link', name='Ключи', exact=True).click()
                             expect(page.get_by_role('heading', name='Second device', exact=True)).to_be_visible()
+                            expect(page.get_by_role('switch')).to_have_attribute('aria-checked', 'true')
+                            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                            page.get_by_role('switch').click()
+                            expect(page.get_by_role('switch')).to_have_attribute('aria-checked', 'false')
                             page.get_by_role('link', name='Сменить пароль', exact=True).click()
                             page.get_by_label('Текущий пароль', exact=True).fill('wrong-password')
                             new_password = secrets.token_urlsafe(32)

@@ -15,7 +15,15 @@
 <dl class="traffic-values"><div><dt>Получено</dt><dd data-stat="download">—</dd></div><div><dt>Отправлено</dt><dd data-stat="upload">—</dd></div><div><dt>Всего</dt><dd data-stat="total">—</dd></div></dl>
 <p class="muted small last-activity">Последняя активность: <span data-stat="last">Данных пока нет</span></p>
 </div>
-{% if client.active %}<label>Ссылка для HAPP<input class="link" readonly id="key-{{ client.id }}" value="{{ client.link }}"></label>
+{% if client.active %}
+<form class="speed-form" method="post" action="{{ url_for('update', key_id=client.id, action='limit') }}" data-confirm="Применить ограничение скорости? Xray перезапустится, все устройства могут кратко переподключиться.">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label class="speed-check"><input type="checkbox" name="enabled"{% if client.limit_mbps %} checked{% endif %}>Ограничение скорости</label>
+<label class="speed-value"><input type="number" min="1" max="10000" step="1" inputmode="numeric" name="limit_mbps" value="{{ client.limit_mbps or '' }}" required{% if not client.limit_mbps %} disabled{% endif %}>Мбит/с</label>
+<button class="secondary">Применить</button>
+<p class="muted small" role="status">{% if client.limit_mbps %}Сейчас до {{ client.limit_mbps }} Мбит/с на загрузку и столько же на отдачу.{% else %}Сейчас без ограничения.{% endif %} Лимит общий для всех устройств с этим ключом.</p>
+</form>
+<label>Ссылка для HAPP<input class="link" readonly id="key-{{ client.id }}" value="{{ client.link }}"></label>
 <div class="actions"><button class="secondary" type="button" data-copy="key-{{ client.id }}">Копировать ссылку</button></div>
 {% endif %}
 <div class="actions key-controls">{% if client.active %}<form method="post" action="{{ url_for('update', key_id=client.id, action='deactivate') }}" data-confirm="Отключить этот ключ? Подключённые устройства потеряют доступ."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Деактивировать</button></form>{% endif %}

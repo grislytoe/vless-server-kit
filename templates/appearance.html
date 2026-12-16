@@ -1,6 +1,0 @@
-{% extends 'base.html' %}{% block content %}
-<header><div><p class="eyebrow">Панель управления</p><h1>Оформление</h1></div></header>
-{% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
-<section><h2>Новогоднее оформление</h2><p>Небольшая гирлянда и праздничные акценты. Настройка общая для администраторской учётной записи и сохраняется после обновления.</p>
-<form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><label class="checkbox-label"><input type="checkbox" name="newyear"{% if panel_newyear %} checked{% endif %}> Включить новогоднее оформление</label><button>Сохранить оформление</button></form></section>
-{% endblock %}

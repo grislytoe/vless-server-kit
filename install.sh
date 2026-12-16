@@ -34,7 +34,7 @@ for arg in "$@"; do
         *) die "Unknown option: $arg" ;;
     esac
 done
-for file in config.py preflight.py probe.py panel.py panel_setup.py admin.py; do
+for file in limiter.py config.py preflight.py probe.py panel.py panel_setup.py admin.py; do
     [[ -f "$BASE/$file" ]] || die "Missing bundle file: $file"
 done
 [[ $EUID -eq 0 ]] || die 'Run --check/--install with sudo.'
@@ -204,7 +204,7 @@ for target in "$CONFIG" "$BIN" "$UNIT" "$SITE" \
     /var/lib/vless-panel/security.sqlite3 \
     /etc/systemd/system/vless-admin.service /etc/systemd/system/vless-panel.service /etc/systemd/system/vless-outbound-recover.service; do snapshot "$target"; done
 # Local mutations remain stopped throughout the upgrade.
-for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do snapshot "/opt/vless-optimized/$file"; done
+for file in limiter.py config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do snapshot "/opt/vless-optimized/$file"; done
 for file in "$BASE"/templates/*.html "$BASE"/static/*; do snapshot "/opt/vless-optimized/${file#"$BASE/"}"; done
 python3 - "$BASE" "$STATE/settings.json" <<'PY'
 import json, secrets, sys
@@ -306,6 +306,8 @@ install -m 755 "$WORK/xray" /usr/local/bin/xray.vless-new
 mv -f /usr/local/bin/xray.vless-new "$BIN"
 install -m 640 -o root -g xray "$WORK/render/config.json" "$CONFIG.vless-new"
 mv -f "$CONFIG.vless-new" "$CONFIG"
+install -d -m 755 /opt/vless-optimized
+install -m 644 "$BASE/limiter.py" /opt/vless-optimized/limiter.py
 cat > "$WORK/xray.service" <<'UNIT'
 [Unit]
 Description=VLESS XHTTP REALITY
@@ -319,7 +321,8 @@ Group=xray
 RuntimeDirectory=xray-stats
 RuntimeDirectoryMode=0750
 UMask=0007
-ExecStart=/usr/local/bin/xray run -config /usr/local/etc/xray/config.json
+ExecStart=/usr/bin/python3 -I /opt/vless-optimized/limiter.py
+ExecStartPost=/usr/bin/python3 -I /opt/vless-optimized/limiter.py --ready
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=65536

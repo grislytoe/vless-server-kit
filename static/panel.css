@@ -9,3 +9,27 @@ button,.button{display:inline-flex;align-items:center;justify-content:center;min
 
 .panel-nav{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 28px;border-bottom:1px solid var(--line);padding-bottom:12px}.panel-nav a{color:var(--muted);padding:8px 12px;text-decoration:none;border-radius:3px;font-size:14px}.panel-nav a[aria-current=page]{background:#39463c;color:#fff}.panel-nav a:hover{background:#dce1d7;color:#27372b}
 textarea{display:block;width:100%;min-height:400px;resize:vertical;margin:8px 0 20px;padding:14px;border:1px solid #adb5a9;border-radius:2px;background:#fff;color:#252d26;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.checkbox-label{display:flex;align-items:center;gap:10px;margin:24px 0}.checkbox-label input{width:20px;height:20px;margin:0;accent-color:#39463c}.network-values dt{font-size:13px;color:var(--muted);margin:16px 0 6px}.network-values dd{margin:0;font:20px ui-monospace,SFMono-Regular,Consolas,monospace}.seasonal{color:#7d342a;font-size:13px;letter-spacing:1px;margin:0 0 24px}.newyear{border-top-color:#823e32;background-image:radial-gradient(circle at 12px 8px,#bca05e 2px,transparent 3px),radial-gradient(circle at 36px 8px,#4a6651 2px,transparent 3px),radial-gradient(circle at 60px 8px,#a65041 2px,transparent 3px);background-size:72px 18px;background-repeat:repeat-x}.newyear .panel-nav a[aria-current=page]{background:#52634f}.newyear h1{color:#6e382e}
+
+.panel-nav{align-items:center}
+.theme-form{margin-left:auto}
+.theme-toggle{gap:10px;padding:6px 0 6px 10px;color:#39463c;background:transparent;border:0}
+.theme-toggle:hover{background:transparent;color:var(--accent)}
+.theme-toggle span{display:flex;align-items:center;width:36px;height:21px;padding:3px;border-radius:20px;background:#737e74}
+.theme-toggle span:before{content:"";width:15px;height:15px;background:#fff;border-radius:50%}
+.theme-toggle[aria-checked=true] span{justify-content:flex-end;background:#943e2f}
+.theme-error{color:var(--accent);font-size:13px}
+.speed-form{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;border-top:1px solid var(--line);padding:16px 0 20px}
+.speed-form label{display:flex;align-items:center;gap:8px}
+.speed-form input,.speed-form p{margin:0}
+.speed-form p{flex-basis:100%}
+.speed-check input{width:17px;height:17px;accent-color:#39463c;cursor:pointer}
+.speed-value input{width:92px;font-variant-numeric:tabular-nums}
+.speed-value input:disabled{background:#eeede8;border-color:var(--line);color:#72786d}
+@media(max-width:600px){
+  .panel-nav{gap:4px}
+  .panel-nav a{padding:8px;font-size:13px}
+  .theme-form{order:-1;flex-basis:100%;text-align:right}
+  .speed-check{flex-basis:100%;min-height:32px}
+  .speed-form{column-gap:12px}
+  .speed-value input{width:80px}
+}

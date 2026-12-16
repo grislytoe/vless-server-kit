@@ -53,6 +53,37 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(json.loads(self.config.read_text())['inbounds'][0]['settings']['clients'], [])
         self.assertGreaterEqual(sum(c == ['systemctl', 'restart', 'xray'] for c in self.calls), 3)
 
+    def test_limit_is_per_key_preserves_link_and_skips_noop_restart(self):
+        self.manager._dispatch(dict(action='add', name='Phone'))
+        before = self.manager._dispatch(dict(action='list'))
+        key = before[0]['id']
+        for index, rate in enumerate((16, 8)):
+            self.manager._dispatch(dict(action='limit', id=before[index]['id'], limit_mbps=rate))
+        saved = self.manager._dispatch(dict(action='list'))
+        self.assertEqual([v['link'] for v in saved], [v['link'] for v in before])
+        config = json.loads(self.config.read_text())
+        self.assertEqual(len(config['outbounds']), 3)
+        self.assertEqual([r['user'][0] for r in config['routing']['rules']], [v['id'] for v in before])
+        self.assertEqual(config['inbounds'][1]['listen'], '/run/xray-stats/limit.sock')
+        self.assertNotIn(config['outbounds'][1]['settings']['id'], json.dumps(saved))
+        self.calls.clear()
+        self.manager._dispatch(dict(action='limit', id=key, limit_mbps=16))
+        self.assertFalse(self.calls)
+        self.manager._dispatch(dict(action='limit', id=key, limit_mbps=0))
+        self.manager._dispatch(dict(action='deactivate', id=before[1]['id']))
+        self.assertNotIn('routing', json.loads(self.config.read_text()))
+        with self.assertRaises(ValueError):
+            self.manager._dispatch(dict(action='limit', id=before[1]['id'], limit_mbps=5))
+
+    def test_bad_limit_rejected_before_restart(self):
+        key = self.credentials['uuid']
+        for rate in (True, 1.5, None, -1, 10001, '50'):
+            with self.subTest(rate=rate), self.assertRaises(ValueError):
+                self.manager._dispatch(dict(action='limit', id=key, limit_mbps=rate))
+        with self.assertRaises(ValueError):
+            self.manager._dispatch(dict(action='limit', id=key))
+        self.assertFalse(self.calls)
+
     def test_validation_failure_leaves_files_untouched(self):
         before = self.config.read_bytes()
         clients_before = (self.root / 'clients.json').read_bytes()

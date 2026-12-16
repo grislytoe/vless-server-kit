@@ -20,7 +20,7 @@ if os.name == 'posix':
     import grp
     import pwd
 
-from config import client_url, server_config, validate, validate_credentials, write
+from config import client_url, server_config, speed_limit, validate, validate_credentials, write
 from panel_setup import password_hash, verify_password, write_auth
 from traffic_stats import TrafficStore, query_snapshot
 
@@ -42,6 +42,7 @@ def validate_clients(clients):
         value = str(uuid.UUID(c['id']))
         if value != c['id'] or value in seen or type(c['active']) is not bool:
             raise ValueError('Invalid or duplicate client.')
+        speed_limit(c)
         seen.add(value)
         if not isinstance(c['name'], str) or not 1 <= len(c['name']) <= 80 or any(ord(v) < 32 for v in c['name']):
             raise ValueError('Name must contain 1–80 printable characters.')
@@ -203,12 +204,22 @@ class Manager:
         if action == 'add':
             updated.append(dict(id=str(uuid.uuid4()), name=request.get('name', '').strip(), active=True,
                                 created=datetime.now(timezone.utc).isoformat()))
-        elif action in ('deactivate', 'delete'):
+        elif action in ('deactivate', 'delete', 'limit'):
             value = str(uuid.UUID(request['id']))
             target = next((v for v in updated if v['id'] == value), None)
             if target is None:
                 raise ValueError('Key not found.')
-            if action == 'delete':
+            if action == 'limit':
+                if not target['active'] or 'limit_mbps' not in request:
+                    raise ValueError('Active key and explicit rate required.')
+                rate = speed_limit(request)
+                if rate == speed_limit(target):
+                    return {'ok': True}
+                if rate:
+                    target['limit_mbps'] = rate
+                else:
+                    target.pop('limit_mbps')
+            elif action == 'delete':
                 updated.remove(target)
             else:
                 target['active'] = False
