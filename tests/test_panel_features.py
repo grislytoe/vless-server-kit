@@ -23,7 +23,10 @@ class PanelFeatureTests(unittest.TestCase):
             action = message['action']
             if action == 'list':
                 return []
-            if action in ('torrent_policy', 'torrent_exception'):
+            if action == 'torrent_policy':
+                self.data['block_torrents'] = message['enabled']
+                return dict(ok=True)
+            if action == 'torrent_exception':
                 return dict(ok=True)
             if action == 'appearance_save':
                 self.data['newyear'] = message['newyear']
@@ -34,7 +37,8 @@ class PanelFeatureTests(unittest.TestCase):
             if action.startswith('cover_'):
                 return dict(html=self.data['html'])
             if action == 'outbound_info':
-                return dict(inbound_ip='9.9.9.9', outbound_ip=self.data['outbound'], job=self.data['job'])
+                return dict(inbound_ip='9.9.9.9', outbound_ip=self.data['outbound'], job=self.data['job'],
+                            block_torrents=self.data.get('block_torrents', False))
             if action == 'outbound_start':
                 self.data['job'] = dict(id=message['id'], status='pending', message='Checking')
                 return dict(ok=True)
@@ -72,6 +76,20 @@ class PanelFeatureTests(unittest.TestCase):
             self.assertIn('aria-current="page"', result.get_data(as_text=True))
             self.assertIn('role="switch"', result.get_data(as_text=True))
             self.assertNotIn('>Оформление</a>', result.get_data(as_text=True))
+
+    def test_torrent_warning_in_confirmation_and_enabled_state(self):
+        self.login()
+        warning = 'Фильтр не гарантирует блокировку всего торрент-трафика.'
+        for enabled in (False, True, False):
+            if self.data.get('block_torrents', False) != enabled:
+                self.assertEqual(self.post('/network/torrents', dict(enabled='on' if enabled else 'off')).status_code, 303)
+            html = self.get('/network').get_data(as_text=True)
+            confirmation = html.split('data-confirm="', 1)[1].split('"', 1)[0]
+            description = html.split('id="torrent-description"', 1)[1].split('</p>', 1)[0]
+            self.assertIn('aria-describedby="torrent-description"', html)
+            self.assertEqual(warning in confirmation, not enabled)
+            self.assertEqual(warning in description, enabled)
+            self.assertIn('переподключиться', confirmation)
 
     def test_torrent_switches_are_explicit_protected_and_sent_once(self):
         key = str(uuid.uuid4())

@@ -171,7 +171,9 @@ def panel_probe(settings, password):
         assert 'Existing updater client' in html and 'class="newyear"' in html
         assert 'Сайт-заглушка' in html
         assert '&lt;h1&gt;Managed cover&lt;/h1&gt;' in run(*command, url + '/cover').stdout
-        assert '127.0.0.2' in run(*command, url + '/network').stdout
+        network = run(*command, url + '/network').stdout
+        assert '127.0.0.2' in network
+        assert '<strong>Фильтр не гарантирует блокировку всего торрент-трафика.</strong>' in network
         print('PASS: preserved password logs in over HTTPS; keys, network, HTML and theme visible after update.')
 
 

@@ -189,9 +189,20 @@ def main():
                             policy = page.get_by_role('switch', name='Блокировать торрент-трафик')
                             expect(policy).to_have_attribute('aria-checked', 'false')
                             page.get_by_label('Новый исходящий IPv4').fill('8.8.4.4')
+                            warning = 'Фильтр не гарантирует блокировку всего торрент-трафика.'
+                            prompts = []
+                            def cancel_policy(dialog):
+                                prompts.append(dialog.message)
+                                dialog.dismiss()
+                            page.once('dialog', cancel_policy)
+                            policy.click()
+                            assert warning in prompts[0]
+                            expect(policy).to_have_attribute('aria-checked', 'false')
+                            assert not preferences['block_torrents']
                             page.once('dialog', lambda dialog: dialog.accept())
                             policy.click()
                             expect(policy).to_have_attribute('aria-checked', 'true')
+                            expect(page.locator('#torrent-description')).to_contain_text(warning)
                             expect(page.get_by_label('Новый исходящий IPv4')).to_have_value('8.8.4.4')
                             page.once('dialog', lambda dialog: dialog.accept())
                             page.get_by_role('button', name='Сменить IP', exact=True).click()
