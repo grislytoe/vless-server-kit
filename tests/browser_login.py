@@ -35,6 +35,7 @@ def main():
                 password_hash=password_hash(password, salt), domain=f'127.0.0.1:{port}', panel_path=prefix)
     clients = []
     traffic = [1048576]
+    blocks = dict(total=0, day=0, last=None)
     preferences = dict(block_torrents=False, newyear=False, html='<h1>Original cover</h1>', outbound='8.8.8.8')
     job = {}
     def transport(message):
@@ -67,6 +68,7 @@ def main():
             return [dict(c, block_torrents=preferences['block_torrents']) for c in clients]
         if message['action'] == 'statistics':
             return {v['id']: dict(upload=traffic[0], download=2097152, online=v['active'],
+                                 name=v['name'], active=v['active'], torrent=blocks.copy(),
                                  last_activity=1794470400, sampled=1794470400) for v in clients}
         if message['action'] == 'add':
             key_id = str(uuid.uuid4())
@@ -153,8 +155,13 @@ def main():
                             assert len(clients) == 1
                             expect(page.locator('[data-stat="online"]')).to_have_text('Есть соединения', timeout=15000)
                             expect(page.locator('[data-stat="total"]')).to_have_text('3.00 МиБ')
+                            expect(page.locator('[data-block-status]')).to_have_text('Блокировок пока нет')
+                            blocks.update(total=27, day=4, last=1794470400)
                             traffic[0] = 2097152
                             expect(page.locator('[data-stat="total"]')).to_have_text('4.00 МиБ', timeout=15000)
+                            expect(page.locator('[data-block-total]')).to_have_text('27')
+                            expect(page.locator('[data-block-day]')).to_have_text('4')
+                            expect(page.locator('[data-block-last]')).to_contain_text('2026')
                             field = page.get_by_role('spinbutton', name='Мбит/с')
                             expect(field).to_be_disabled()
                             for limit in (25, 0):
@@ -186,6 +193,11 @@ def main():
                             # Separate settings sections; network updates in place.
                             page.get_by_role('link', name='Сеть', exact=True).click()
                             expect(page.locator('#current-outbound')).to_have_text('8.8.8.8')
+                            expect(page.locator('#torrent-overview [data-block-total]')).to_have_text('27')
+                            expect(page.locator('[data-block-keys]')).to_have_text('1')
+                            expect(page.locator('.block-table tbody tr')).to_contain_text('Second device')
+                            blocks.update(total=29, day=6)
+                            expect(page.locator('[data-block-day]')).to_have_text('6', timeout=15000)
                             policy = page.get_by_role('switch', name='Блокировать торрент-трафик')
                             expect(policy).to_have_attribute('aria-checked', 'false')
                             page.get_by_label('Новый исходящий IPv4').fill('8.8.4.4')

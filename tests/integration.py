@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import DEFAULTS, client_config, new_credentials, nginx_config, server_config, write
 from probe import available_port, wait_port, udp_probe, recv_exact
 from traffic_stats import TrafficStore, query_snapshot
+from torrent_events import BlockEvents, Notification
 from admin import Manager
 from network_transaction import OutboundTransaction
 from config import client_url
@@ -345,6 +346,15 @@ def main():
             filtered = server_config(dict(s, block_torrents=True), c, clients,
                                      stats_address=f'127.0.0.1:{api_port}')
             filtered['outbounds'][0] = server_cfg['outbounds'][0]
+            # Portable loopback transport for tests. The installer smoke test
+            # exercises Xray's real Unix socket with systemd credentials.
+            events = BlockEvents()
+            receiver = stack.enter_context(socketserver.TCPServer(('127.0.0.1', 0), Notification))
+            receiver.events = events
+            stack.callback(receiver.shutdown)
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            hook = f'http://127.0.0.1:{receiver.server_address[1]}/'
+            filtered['routing']['rules'][0]['webhook']['url'] = hook
             write(root / 'server.json', filtered)
             server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
             wait_port(s['port'], server)
@@ -371,6 +381,7 @@ def main():
                 capped['inbounds'][1]['listen'] = unix_path
                 def connect():
                     return asyncio.open_unix_connection(unix_path)
+            capped['routing']['rules'][0]['webhook']['url'] = hook
             write(root / 'server.json', capped)
             async def measure():
                 nonlocal server
@@ -411,6 +422,10 @@ def main():
                     assert blocked.returncode != 0
                     stop(server)
             asyncio.run(measure())
+            events.flush(store, [v['id'] for v in clients])
+            assert {k: (v['total'], v['day']) for k, v in store.blocks().items()} == {
+                c['uuid']: (2, 2), other['uuid']: (2, 2)}
+            print('PASS: each key counted TCP and uTP once, exception and ordinary traffic excluded.')
             write(root / 'server.json', server_cfg)
             server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
             wait_port(s['port'], server)

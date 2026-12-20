@@ -204,7 +204,7 @@ for target in "$CONFIG" "$BIN" "$UNIT" "$SITE" \
     /var/lib/vless-panel/security.sqlite3 \
     /etc/systemd/system/vless-admin.service /etc/systemd/system/vless-panel.service /etc/systemd/system/vless-outbound-recover.service; do snapshot "$target"; done
 # Local mutations remain stopped throughout the upgrade.
-for file in limiter.py config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do snapshot "/opt/vless-optimized/$file"; done
+for file in limiter.py config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py torrent_events.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do snapshot "/opt/vless-optimized/$file"; done
 for file in "$BASE"/templates/*.html "$BASE"/static/*; do snapshot "/opt/vless-optimized/${file#"$BASE/"}"; done
 python3 - "$BASE" "$STATE/settings.json" <<'PY'
 import json, secrets, sys
@@ -362,7 +362,7 @@ then
     chmod 600 "$STATE/client-qr.png"
 fi
 install -d -m 755 /opt/vless-optimized /opt/vless-optimized/templates /opt/vless-optimized/static
-for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do install -m 644 "$BASE/$file" "/opt/vless-optimized/$file"; done
+for file in config.py admin.py panel.py panel_setup.py security_state.py traffic_stats.py torrent_events.py network_transaction.py change_outbound.py preflight.py probe.py update_guard.py; do install -m 644 "$BASE/$file" "/opt/vless-optimized/$file"; done
 install -m 644 "$BASE"/templates/*.html /opt/vless-optimized/templates/
 install -m 644 "$BASE"/static/* /opt/vless-optimized/static/
 install -m 644 "$BASE"/services/*.service /etc/systemd/system/

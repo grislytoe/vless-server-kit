@@ -8,6 +8,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from traffic_stats import TrafficStore, query_snapshot
+from torrent_events import BlockEvents
 
 
 class TrafficTests(unittest.TestCase):
@@ -47,6 +48,55 @@ class TrafficTests(unittest.TestCase):
         self.assertNotIn(self.b, self.store.read(now=102))
         if os.name == 'posix':
             self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_block_lifetime_rolling_window_restart_and_gc(self):
+        minute = 3000
+        now = minute * 60
+        self.store.save_blocks([self.a, self.b], {
+            (self.a, minute - 1440): (11, now - 86400),
+            (self.a, minute - 1439): (3, now - 86340),
+            (self.a, minute): (2, now),
+            (self.b, minute): (9, now),
+            ('unknown', minute): (20, now)}, now)
+        store = TrafficStore(self.path)
+        self.assertEqual(store.blocks(now)[self.a], dict(total=16, day=5, last=now))
+        self.assertEqual(store.blocks(now + 60)[self.a]['day'], 2)
+        store.save_blocks([self.a], {(self.a, minute): (1, now + 5)}, now + 5)
+        self.assertEqual(store.blocks(now + 5), {self.a: dict(total=17, day=6, last=now + 5)})
+        store.save_blocks([self.a], {}, now + 86400)
+        self.assertEqual(store.blocks(now + 86400)[self.a], dict(total=17, day=0, last=now + 5))
+        with store.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM torrent_minutes').fetchone()[0], 0)
+        db.close()
+
+    def test_events_validate_route_strip_addresses_and_retry_failed_writes(self):
+        from unittest.mock import patch
+        import time
+        ts = int(time.time())
+        event = dict(inboundTag='vless-xhttp', outboundTag='block-bittorrent', protocol='bittorrent',
+                     network='tcp', email=self.a, ts=ts, source='sensitive-source', destination='private.test')
+        events = BlockEvents()
+        for bad in (dict(ts=True), dict(ts=ts-500), dict(email=None), dict(email='bad'),
+                    dict(outboundTag='direct'), dict(protocol='http'), dict(network='unix'),
+                    dict(inboundTag='limit-return')):
+            with self.assertRaises(ValueError):
+                events.record(dict(event, **bad), now=ts)
+        events.record(event)
+        events.record(dict(event, network='udp'))
+        with patch.object(self.store, 'save_blocks', side_effect=OSError):
+            with self.assertRaises(OSError):
+                events.flush(self.store, [self.a])
+        original = self.store.save_blocks
+        def during_save(*args):
+            events.record(event)
+            original(*args)
+        with patch.object(self.store, 'save_blocks', side_effect=during_save):
+            events.flush(self.store, [self.a])
+        events.flush(self.store, [self.a])
+        events.flush(self.store, [self.a])
+        self.assertEqual(self.store.blocks()[self.a]['total'], 3)
+        self.assertNotIn(b'sensitive-source', self.path.read_bytes())
+        self.assertNotIn(b'private.test', self.path.read_bytes())
 
     def test_generation_change_during_query_is_rejected(self):
         from unittest.mock import patch

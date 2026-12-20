@@ -49,7 +49,7 @@ def main():
     cover = Path('/var/www/vless-cover')
     cover.mkdir(parents=True, mode=0o755)
     (cover / 'index.html').write_text('<h1>Original cover</h1>')
-    for name in ('limiter.py', 'config.py', 'admin.py', 'panel.py', 'panel_setup.py', 'security_state.py', 'traffic_stats.py', 'network_transaction.py', 'change_outbound.py', 'preflight.py', 'probe.py', 'update_guard.py'):
+    for name in ('limiter.py', 'config.py', 'admin.py', 'panel.py', 'panel_setup.py', 'security_state.py', 'traffic_stats.py', 'torrent_events.py', 'network_transaction.py', 'change_outbound.py', 'preflight.py', 'probe.py', 'update_guard.py'):
         shutil.copyfile(base / name, target / name)
     for name in ('templates', 'static'):
         shutil.copytree(base / name, target / name)
@@ -226,6 +226,11 @@ server {{
                     break
                 time.sleep(0.5)
             assert statistics[c['uuid']]['online'] is False, statistics
+            hook = Path('/run/vless-events/block.sock')
+            assert hook.is_socket() and hook.stat().st_mode & 0o777 == 0o620
+            run('runuser', '-u', 'xray', '--', '/usr/bin/test', '-w', str(hook))
+            run('runuser', '-u', 'vless-panel', '--', '/usr/bin/test', '!', '-w', str(hook))
+            assert statistics[c['uuid']]['torrent'] == dict(total=0, day=0, last=None)
             assert Path('/run/xray-stats').stat().st_mode & 0o777 == 0o750
             assert run('runuser', '-u', 'vless-panel', '--', '/usr/bin/test', '!', '-r',
                        '/run/xray-stats/api.sock').returncode == 0

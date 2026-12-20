@@ -14,6 +14,14 @@
 <p class="connection-state">Соединение: <strong data-stat="online">Данные недоступны</strong></p>
 <dl class="traffic-values"><div><dt>Получено</dt><dd data-stat="download">—</dd></div><div><dt>Отправлено</dt><dd data-stat="upload">—</dd></div><div><dt>Всего</dt><dd data-stat="total">—</dd></div></dl>
 <p class="muted small last-activity">Последняя активность: <span data-stat="last">Данных пока нет</span></p>
+<div class="block-stats">
+<strong>Блокировки торрентов</strong>
+<span class="small muted" data-block-status>Загрузка статистики…</span>
+<div data-block-values hidden>
+<p class="small">Всего <strong data-block-total></strong> · За 24 часа <strong data-block-day></strong></p>
+<p class="muted small">Последняя блокировка <span data-block-last></span></p>
+</div>
+</div>
 </div>
 {% if client.active %}
 <form class="speed-form" method="post" action="{{ url_for('update', key_id=client.id, action='limit') }}" data-confirm="Применить ограничение скорости? Xray перезапустится, все устройства могут кратко переподключиться.">
@@ -34,6 +42,6 @@
 <div class="actions"><button class="secondary" type="button" data-copy="key-{{ client.id }}">Копировать ссылку</button></div>
 {% endif %}
 <div class="actions key-controls">{% if client.active %}<form method="post" action="{{ url_for('update', key_id=client.id, action='deactivate') }}" data-confirm="Отключить этот ключ? Подключённые устройства потеряют доступ."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Деактивировать</button></form>{% endif %}
-<form method="post" action="{{ url_for('update', key_id=client.id, action='delete') }}" data-confirm="Удалить ключ навсегда? Доступ будет отозван."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Удалить</button></form></div>
+<form method="post" action="{{ url_for('update', key_id=client.id, action='delete') }}" data-confirm="Удалить ключ навсегда? Доступ будет отозван, статистика ключа удалена."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Удалить</button></form></div>
 </div>{% if client.active %}<aside class="actions qr-actions"><p class="qr-caption">Подключение в HAPP</p><img class="qr-preview" src="{{ url_for('qr', key_id=client.id, preview='1') }}" alt="QR подключения {{ client.name }}" loading="lazy"><a class="button secondary" href="{{ url_for('qr', key_id=client.id) }}">Скачать QR</a></aside>{% endif %}</article>{% else %}<section><h2>Ключей пока нет</h2><p>Создайте первое подключение выше.</p></section>{% endfor %}</div>
 <p id="copy-status" role="status" aria-live="polite"></p>{% endblock %}

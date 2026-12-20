@@ -35,6 +35,25 @@ class AdminTests(unittest.TestCase):
         self.manager._install_config = lambda data: write(self.config, data)
         self.manager.initialize()
 
+    def test_block_statistics_before_first_sample_survive_revocation_and_follow_deletion(self):
+        import time
+        key = self.credentials['uuid']
+        dispatch = self.manager._dispatch
+        def stats():
+            return dispatch(dict(action='statistics'))
+        self.assertEqual(stats()[key]['torrent'], dict(total=0, day=0, last=None))
+        event = dict(inboundTag='vless-xhttp', outboundTag='block-bittorrent',
+                     protocol='bittorrent', network='tcp', email=key, ts=int(time.time()))
+        self.manager.events.record(event)
+        row = stats()[key]
+        self.assertEqual(row['torrent'], dict(total=1, day=1, last=event['ts']))
+        self.assertNotIn('link', row)
+        dispatch(dict(action='deactivate', id=key))
+        self.assertFalse(stats()[key]['active'])
+        self.assertEqual(stats()[key]['torrent'], row['torrent'])
+        dispatch(dict(action='delete', id=key))
+        self.assertEqual(stats(), {})
+
     def test_add_revoke_delete_and_no_private_key_in_list(self):
         original = self.credentials['uuid']
         self.manager._dispatch(dict(action='add', name='Laptop'))
@@ -96,7 +115,8 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn('sniffing', cfg['inbounds'][1])
         rules = cfg['routing']['rules']
         self.assertEqual(rules[0], dict(inboundTag=['vless-xhttp'], user=[other],
-            protocol=['bittorrent'], outboundTag='block-bittorrent'))
+            protocol=['bittorrent'], outboundTag='block-bittorrent',
+            webhook=dict(url='/run/vless-events/block.sock', deduplication=0)))
         self.assertEqual([r['user'][0] for r in rules[1:]], [key, other])
         self.assertTrue(all(r['outboundTag'].startswith('limit-') for r in rules[1:]))
         self.assertEqual(cfg['outbounds'][-1]['protocol'], 'blackhole')

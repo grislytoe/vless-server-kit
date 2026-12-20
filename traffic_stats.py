@@ -49,6 +49,12 @@ class TrafficStore:
                 id TEXT PRIMARY KEY, epoch TEXT NOT NULL, raw_up INTEGER NOT NULL,
                 raw_down INTEGER NOT NULL, upload INTEGER NOT NULL, download INTEGER NOT NULL,
                 last_activity REAL, online INTEGER NOT NULL, sampled REAL NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS torrent_totals (
+                id TEXT PRIMARY KEY, total INTEGER NOT NULL, latest INTEGER NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS torrent_minutes (
+                id TEXT NOT NULL, minute INTEGER NOT NULL, hits INTEGER NOT NULL,
+                PRIMARY KEY(id, minute)) WITHOUT ROWID''')
+            db.execute('CREATE INDEX IF NOT EXISTS torrent_expiry ON torrent_minutes(minute)')
             db.execute('CREATE TABLE IF NOT EXISTS health (id INTEGER PRIMARY KEY CHECK(id=1), ok INTEGER NOT NULL)')
         if os.name == 'posix':
             os.chmod(self.path, 0o600)
@@ -82,6 +88,35 @@ class TrafficStore:
             for identity in set(existing) - set(identities):
                 db.execute('DELETE FROM traffic WHERE id=?', (identity,))
             db.execute('INSERT OR REPLACE INTO health VALUES (1,1)')
+
+    def save_blocks(self, identities, batch, now=None):
+        # Lifetime totals plus at most 1,440 occupied minute buckets per key.
+        minute = int(time.time() if now is None else now) // 60
+        valid = set(identities)
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM torrent_minutes WHERE minute <= ?', (minute - 1440,))
+            for (identity, bucket), (count, latest) in batch.items():
+                if identity not in valid:
+                    continue
+                db.execute('''INSERT INTO torrent_totals VALUES (?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET total=total+excluded.total,
+                    latest=max(latest,excluded.latest)''', (identity, count, latest))
+                if bucket > minute - 1440:
+                    db.execute('''INSERT INTO torrent_minutes VALUES (?,?,?)
+                        ON CONFLICT(id,minute) DO UPDATE SET hits=hits+excluded.hits''',
+                        (identity, bucket, count))
+            for identity in {r[0] for r in db.execute('SELECT id FROM torrent_totals')} - valid:
+                db.execute('DELETE FROM torrent_minutes WHERE id=?', (identity,))
+                db.execute('DELETE FROM torrent_totals WHERE id=?', (identity,))
+
+    def blocks(self, now=None):
+        minute = int(time.time() if now is None else now) // 60
+        with closing(self.connect()) as db:
+            return {r['id']: dict(total=r['total'], day=r['day'], last=r['latest'])
+                    for r in db.execute('''SELECT id,total,latest,
+                        COALESCE((SELECT sum(hits) FROM torrent_minutes AS m
+                            WHERE m.id=t.id AND minute > ? AND minute <= ?),0) AS day
+                        FROM torrent_totals AS t''', (minute - 1440, minute))}
 
     def failed(self):
         with closing(self.connect()) as db, db:

@@ -72,7 +72,7 @@ class DNSHandler(socketserver.BaseRequestHandler):
         sock.sendto(response, self.client_address)
 
 
-def fixture_probe():
+def fixture_probe(check_blocks=False):
     settings = guarded()
     credentials = json.loads((STATE / 'credentials.json').read_text())
     clients = json.loads((STATE / 'clients.json').read_text())
@@ -104,6 +104,16 @@ def fixture_probe():
                             raise
                         time.sleep(0.25)
                 assert actual == settings['outbound_ip'], actual
+                if check_blocks:
+                    from integration import peer_test, PeerTCP, PeerUDP
+                    for server, handler in ((socketserver.TCPServer, PeerTCP), (socketserver.UDPServer, PeerUDP)):
+                        with server(('127.0.0.1', 0), handler) as sink:
+                            sink.received = 0
+                            threading.Thread(target=sink.serve_forever, daemon=True).start()
+                            try:
+                                peer_test(port, sink, handler is PeerUDP, False)
+                            finally:
+                                sink.shutdown()
                 data = subprocess.run(command + [url + '/data'], check=True, capture_output=True).stdout
                 assert data == PAYLOAD
                 udp_probe(port, resolvers=('127.0.0.1',), dns_port=int(os.environ['CI_DNS_PORT']))
@@ -229,7 +239,10 @@ def main():
         run('nginx', '-t')
         run('systemctl', 'restart', 'nginx', 'xray', 'vless-admin', 'vless-panel')
         ready()
-        fixture_probe()
+        fixture_probe(check_blocks=True)
+        counters = rpc(dict(action='statistics'))[active['id']]['torrent']
+        assert counters['total'] == counters['day'] == 2 and counters['last']
+        print('PASS: real Xray block notifications received over restricted Unix socket.')
         before = capture()
         script = r'''
 set -Eeuo pipefail
@@ -286,6 +299,8 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
             assert client_url(settings, dict(credentials, uuid=active['id']), active['name']) == link
             assert not (STATE / 'client.txt').exists()
             rpc(dict(action='collect_stats'))
+            assert rpc(dict(action='statistics'))[active['id']]['torrent'] == counters
+            print('PASS: torrent counters and last block timestamp preserved.')
             after = totals()
             assert all(k in after and all(b >= a for a, b in zip(v, after[k])) for k, v in baseline.items())
             fixture_probe()

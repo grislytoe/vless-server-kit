@@ -16,6 +16,22 @@
 <p id="torrent-description" class="muted small">Xray блокирует распознанные соединения BitTorrent и uTP. Включение фильтра перезапускает VPN.</p>
 {% endif %}
 </section>
+<section id="torrent-overview" aria-labelledby="block-title">
+<h2 id="block-title">Заблокированные торрент-соединения</h2>
+<dl class="traffic-values">
+<div><dt>За всё время</dt><dd data-block-total>—</dd></div>
+<div><dt>За 24 часа</dt><dd data-block-day>—</dd></div>
+<div><dt>Ключей с блокировками</dt><dd data-block-keys>—</dd></div>
+</dl>
+<p class="small muted" data-block-status role="status">Загрузка статистики…</p>
+<div class="block-table" hidden>
+<table aria-label="Блокировки по ключам">
+<thead><tr><th>Ключ</th><th>Всего</th><th>За 24 ч</th><th>Последняя<span> блокировка</span></th></tr></thead>
+<tbody></tbody>
+</table>
+</div>
+<p class="muted small">Одна загрузка может вызвать много соединений. Удалённые ключи исключаются из сводки. Учитываются только срабатывания фильтра с момента установки счётчика. Данные обновляются каждые 5 секунд.</p>
+</section>
 <section id="network-settings"><h2>Исходящий IPv4</h2>
 <dl class="network-values"><dt>Входящий IP — остаётся прежним</dt><dd>{{ info.inbound_ip }}</dd><dt>Текущий исходящий IP</dt><dd id="current-outbound">{{ info.outbound_ip }}</dd></dl>
 <p>Сначала добавьте новый публичный IPv4 у хостера и назначьте его интерфейсу сервера. По возможности оставьте прежний адрес до успешной проверки.</p>

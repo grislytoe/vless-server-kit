@@ -23,6 +23,7 @@ if os.name == 'posix':
 from config import client_url, server_config, speed_limit, validate, validate_credentials, write
 from panel_setup import password_hash, verify_password, write_auth
 from traffic_stats import TrafficStore, query_snapshot
+from torrent_events import BlockEvents, listen
 from network_transaction import remove_journal
 
 STATE = Path('/var/lib/vless-optimized')
@@ -58,12 +59,15 @@ class Manager:
         self.auth_path = Path(auth_path)
         self.cover = Path(cover)
         self.thread_lock = threading.RLock()
+        self.events = BlockEvents()
 
     def collect_stats(self, strict=False):
         store = TrafficStore(self.state / 'traffic.sqlite3')
+        identities = [c['id'] for c in self.initialize()]
+        self.events.flush(store, identities)
         try:
             epoch, values = query_snapshot()
-            store.collect([c['id'] for c in self.initialize()], epoch, values)
+            store.collect(identities, epoch, values)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             store.failed()
             if strict:
@@ -197,7 +201,13 @@ class Manager:
             self.collect_stats()
             return dict(ok=True)
         if request.get('action') == 'statistics':
-            return TrafficStore(self.state / 'traffic.sqlite3').read()
+            clients = self.initialize()
+            store = TrafficStore(self.state / 'traffic.sqlite3')
+            self.events.flush(store, [c['id'] for c in clients])
+            traffic, blocks = store.read(), store.blocks()
+            return {c['id']: dict(traffic.get(c['id'], {}), name=c['name'], active=c['active'],
+                                  torrent=blocks.get(c['id'], dict(total=0, day=0, last=None)))
+                    for c in clients}
         if request.get('action') == 'change_password':
             current, password = request.get('current_password'), request.get('new_password')
             if not isinstance(current, str) or not isinstance(password, str) or not 16 <= len(password) <= 256 or len(current) > 256:
@@ -276,6 +286,7 @@ class Manager:
 def serve():
     expected_uid = pwd.getpwnam('vless-panel').pw_uid
     manager = Manager()
+    listen(manager.events)
     # The installer starts this service while it still owns the global lock.
     # Bind the RPC listener now; defer recovery/initialization to locked dispatch
     # and retrying samples so startup never fails or mutates locked state.

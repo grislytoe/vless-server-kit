@@ -19,6 +19,59 @@ function trafficSize(value) {
   return `${size.toFixed(unit ? 2 : 0)} ${units[unit]}`;
 }
 
+const blockNumber = new Intl.NumberFormat('ru-RU');
+const blockDate = seconds => new Date(seconds * 1000).toLocaleString('ru-RU');
+
+function blockStatus(container, message, empty = false) {
+  const status = container.querySelector('[data-block-status]');
+  status.hidden = !message;
+  status.textContent = message;
+  status.classList.toggle('no-blocks', empty);
+}
+
+function showKeyBlocks(container, counts) {
+  container.querySelector('[data-block-values]').hidden = !counts?.total;
+  if (!counts) return blockStatus(container, 'Данные недоступны');
+  if (!counts.total) return blockStatus(container, 'Блокировок пока нет', true);
+  blockStatus(container, '');
+  container.querySelector('[data-block-total]').textContent = blockNumber.format(counts.total);
+  container.querySelector('[data-block-day]').textContent = blockNumber.format(counts.day);
+  container.querySelector('[data-block-last]').textContent = blockDate(counts.last);
+}
+
+function showBlockOverview(stats) {
+  const box = document.getElementById('torrent-overview');
+  if (!box) return;
+  const rows = stats && Object.values(stats);
+  const table = box.querySelector('.block-table');
+  if (!rows || rows.some(row => !row.torrent)) {
+    table.hidden = true;
+    box.querySelectorAll('dd').forEach(cell => { cell.textContent = '—'; });
+    return blockStatus(box, 'Статистика недоступна. Повторяем запрос…');
+  }
+  const keys = rows.filter(row => row.torrent.total > 0).sort((a, b) => b.torrent.last - a.torrent.last);
+  for (const field of ['total', 'day']) {
+    const total = keys.reduce((sum, row) => sum + row.torrent[field], 0);
+    box.querySelector('[data-block-' + field + ']').textContent = blockNumber.format(total);
+  }
+  box.querySelector('[data-block-keys]').textContent = blockNumber.format(keys.length);
+  blockStatus(box, keys.length ? '' : 'Блокировок пока нет', !keys.length);
+  const body = document.createDocumentFragment();
+  for (const {name, active, torrent} of keys) {
+    const tr = document.createElement('tr');
+    const cells = [name + (active ? '' : ' · Отключён'), blockNumber.format(torrent.total),
+      blockNumber.format(torrent.day), blockDate(torrent.last)];
+    for (const text of cells) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  box.querySelector('tbody').replaceChildren(body);
+  table.hidden = !keys.length;
+}
+
 async function refreshStatistics() {
   const panel = document.getElementById('operation-status');
   if (!panel) return;
@@ -27,17 +80,21 @@ async function refreshStatistics() {
     const response = await fetch(panel.dataset.panel + 'statistics', {cache: 'no-store', credentials: 'same-origin'});
     if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error();
     const stats = await response.json();
+    showBlockOverview(stats);
     document.querySelectorAll('[data-stats-key]').forEach(element => {
       const value = stats[element.dataset.statsKey];
+      showKeyBlocks(element, value?.torrent);
       element.querySelector('[data-stat="online"]').textContent = element.dataset.enabled === '0' ? 'Ключ отключён' :
         value?.online === true ? 'Есть соединения' : value?.online === false ? 'Нет соединений' : 'Данные недоступны';
       for (const key of ['upload', 'download', 'total']) {
-        element.querySelector(`[data-stat="${key}"]`).textContent = value ? trafficSize(key === 'total' ? value.upload + value.download : value[key]) : '—';
+        element.querySelector(`[data-stat="${key}"]`).textContent = value?.upload != null ? trafficSize(key === 'total' ? value.upload + value.download : value[key]) : '—';
       }
       element.querySelector('[data-stat="last"]').textContent = value?.last_activity ?
         new Date(value.last_activity * 1000).toLocaleString() : 'Данных пока нет';
     });
   } catch {
+    showBlockOverview(null);
+    document.querySelectorAll('[data-stats-key]').forEach(element => showKeyBlocks(element, null));
     document.querySelectorAll('[data-stat="online"]').forEach(element => { element.textContent = 'Данные недоступны'; });
   } finally {
     setTimeout(refreshStatistics, 5000);

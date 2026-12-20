@@ -103,7 +103,8 @@ def server_config(settings, credentials, clients=None, stats_address='/run/xray-
         if blocked:
             result['inbounds'][0]['sniffing'] = dict(enabled=True, destOverride=[], routeOnly=True)
             rules.append(dict(inboundTag=['vless-xhttp'], user=blocked,
-                              protocol=['bittorrent'], outboundTag='block-bittorrent'))
+                              protocol=['bittorrent'], outboundTag='block-bittorrent',
+                              webhook=dict(url='/run/vless-events/block.sock', deduplication=0)))
 
     # Unlimited keys retain the original freedom route and never enter the relay.
     limited = [v for v in clients or [] if v['active'] and speed_limit(v)]
