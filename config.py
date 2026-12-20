@@ -42,6 +42,8 @@ def validate(settings):
         raise ValueError("Invalid panel path.")
     if 'panel_newyear' in settings and type(settings['panel_newyear']) is not bool:
         raise ValueError('Invalid panel appearance setting.')
+    if type(settings.get('block_torrents', False)) is not bool:
+        raise ValueError('Invalid torrent policy.')
     return settings
 
 
@@ -91,11 +93,22 @@ def server_config(settings, credentials, clients=None, stats_address='/run/xray-
             "streamSettings": {"sockopt": {"domainStrategy": "UseIPv4"}}}],
     }
 
+    # Match the authenticated public inbound before any speed route. An
+    # exception falls through to its normal rate limit, never straight to direct.
+    rules = []
+    blocked = []
+    if s.get('block_torrents'):
+        exempt = {v['id'] for v in clients or [] if v.get('allow_torrents') is True}
+        blocked = [key for key in ids if key not in exempt]
+        if blocked:
+            result['inbounds'][0]['sniffing'] = dict(enabled=True, destOverride=[], routeOnly=True)
+            rules.append(dict(inboundTag=['vless-xhttp'], user=blocked,
+                              protocol=['bittorrent'], outboundTag='block-bittorrent'))
+
     # Unlimited keys retain the original freedom route and never enter the relay.
     limited = [v for v in clients or [] if v['active'] and speed_limit(v)]
     if limited:
         internal = []
-        rules = []
         for i, client in enumerate(limited):
             # Private one-hop tokens are independent of all exported client IDs.
             token = str(uuid.uuid4())
@@ -104,9 +117,12 @@ def server_config(settings, credentials, clients=None, stats_address='/run/xray-
             result['outbounds'].append(dict(tag=tag, protocol='vless',
                 settings=dict(address='127.0.0.1', port=26870, id=token, encryption='none')))
             rules.append(dict(inboundTag=['vless-xhttp'], user=[client['id']], outboundTag=tag))
-        result['routing'] = dict(rules=rules)
         result['inbounds'].append(dict(tag='limit-return', listen='/run/xray-stats/limit.sock',
             protocol='vless', settings=dict(clients=internal, decryption='none')))
+    if blocked:
+        result['outbounds'].append(dict(tag='block-bittorrent', protocol='blackhole'))
+    if rules:
+        result['routing'] = dict(rules=rules)
     return result
 
 

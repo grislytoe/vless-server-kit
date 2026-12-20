@@ -184,7 +184,7 @@ def main():
     with closing(sqlite3.connect('/var/lib/vless-panel/security.sqlite3')) as db, db:
         db.execute('DELETE FROM attempts')
     run('apt-get', 'install', '-y', 'certbot', 'qrencode')
-    settings.update(port=443, fallback_port=26869)
+    settings.update(port=443, fallback_port=26869, block_torrents=True)
     write(STATE / 'settings.json', settings)
     auth_path = Path('/etc/vless-panel/admin.json')
     auth = json.loads(auth_path.read_text())
@@ -195,6 +195,8 @@ def main():
     clients = json.loads((STATE / 'clients.json').read_text())
     active = dict(id=str(uuid.uuid4()), name='Existing updater client', active=True, limit_mbps=20, created='2026-12-15T00:00:00Z')
     clients.append(active)
+    clients.append(dict(id=str(uuid.uuid4()), name='Exception', active=True,
+                        allow_torrents=True, created='2026-12-15T00:00:00Z'))
     write(STATE / 'clients.json', clients)
     link = client_url(settings, dict(credentials, uuid=active['id']), active['name'])
     # The previously revoked initial export must not be recreated by --update.
@@ -277,6 +279,8 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
                 raise
             run('systemctl', 'is-active', '--quiet', 'xray', 'nginx', 'vless-admin', 'vless-panel')
             verify(before, capture())
+            policy = json.loads(config.read_text())['routing']['rules'][0]
+            assert policy['protocol'] == ['bittorrent'] and policy['user'] == [active['id']]
             assert client_url(settings, dict(credentials, uuid=active['id']), active['name']) == link
             assert not (STATE / 'client.txt').exists()
             rpc(dict(action='collect_stats'))

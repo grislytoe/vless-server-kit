@@ -248,6 +248,18 @@ server {{
             assert Path('/run/xray-stats/limit.sock').is_socket()
             limited = rpc(dict(action='list'))
             assert limited[1]['limit_mbps'] == 25 and limited[1]['link'] == keys[1]['link']
+            global_path = '/network/torrents'
+            exception = '/key/' + keys[1]['id'] + '/torrents'
+            assert request('POST', global_path, dict(csrf=csrf, enabled='on'))[0] == 303
+            assert rpc(dict(action='outbound_info'))['block_torrents']
+            assert request('POST', exception, dict(csrf=csrf, enabled='on'))[0] == 303
+            rules = json.loads((directory / 'config.json').read_text())['routing']['rules']
+            assert rules[0]['user'] == [keys[0]['id']] and rules[0]['protocol'] == ['bittorrent']
+            assert rules[1]['user'] == [keys[1]['id']] and rules[1]['outboundTag'].startswith('limit-')
+            assert request('POST', global_path, dict(csrf=csrf, enabled='off'))[0] == 303
+            pid = run('systemctl', 'show', '-p', 'MainPID', '--value', 'xray').stdout
+            assert request('POST', exception, dict(csrf=csrf, enabled='off'))[0] == 303
+            assert run('systemctl', 'show', '-p', 'MainPID', '--value', 'xray').stdout == pid
             assert request('POST', path, dict(csrf=csrf))[0] == 303
             assert rpc(dict(action='list')) == keys
             assert not Path('/run/xray-stats/limit.sock').exists()

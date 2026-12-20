@@ -81,6 +81,14 @@ class OutboundTests(unittest.TestCase):
         self.manager.apply(self.clients + [dict(id=str(uuid.uuid4()), name='New', active=True)])
         self.assertEqual(json.loads(self.config.read_text())['outbounds'][0]['sendThrough'], '8.8.4.4')
 
+    def test_policy_survives_outbound_change(self):
+        self.manager._dispatch(dict(action='torrent_policy', enabled=True))
+        self.change()
+        self.assertTrue(capture(self.root, self.auth)['settings']['block_torrents'])
+        cfg = json.loads(self.config.read_text())
+        self.assertEqual(cfg['outbounds'][0]['sendThrough'], '8.8.4.4')
+        self.assertEqual(cfg['routing']['rules'][0]['user'], [self.credentials['uuid']])
+
     def test_preflight_bad_config_or_stats_failure_changes_nothing(self):
         for failure in ('network', 'xray', 'stats'):
             with self.subTest(failure=failure):

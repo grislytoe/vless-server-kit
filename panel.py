@@ -211,6 +211,17 @@ def create_app(auth=None, transport=rpc):
         except (OSError, RuntimeError):
             return jsonify(error='Statistics unavailable'), 503
 
+    def torrent_toggle(action, **fields):
+        flags = request.form.getlist('enabled')
+        if flags not in (['on'], ['off']):
+            abort(400)
+        return mutate(dict(action=action, enabled=flags[0] == 'on', **fields))
+
+    @app.post(prefix + '/network/torrents')
+    @login_required
+    def torrent_policy():
+        return torrent_toggle('torrent_policy')
+
     @app.route(prefix + '/network', methods=['GET', 'POST'])
     @login_required
     def network_page():
@@ -307,6 +318,10 @@ def create_app(auth=None, transport=rpc):
             transport(message)
             if message['action'] == 'add':
                 notice = f'Ключ «{message["name"]}» создан. Ссылка и QR доступны в списке ниже.'
+            elif message['action'] == 'torrent_policy':
+                notice = 'Блокировка торрентов включена.' if message['enabled'] else 'Блокировка торрентов выключена.'
+            elif message['action'] == 'torrent_exception':
+                notice = 'Исключение для ключа добавлено.' if message['enabled'] else 'Исключение для ключа снято.'
             elif message['action'] == 'limit':
                 rate = message['limit_mbps']
                 notice = f'Ограничение сохранено. До {rate} Мбит/с в каждом направлении.' if rate else 'Ограничение снято.'
@@ -323,11 +338,13 @@ def create_app(auth=None, transport=rpc):
                 operations[identifier].update(status=status, message=notice)
             return jsonify(status=status)
         flash(notice)
-        return redirect(url_for('index'), code=303)
+        return redirect(url_for('network_page' if message['action'] == 'torrent_policy' else 'index'), code=303)
 
     @app.post(prefix + '/key/<uuid:key_id>/<action>')
     @login_required
     def update(key_id, action):
+        if action == 'torrents':
+            return torrent_toggle('torrent_exception', id=str(key_id))
         if action == 'limit':
             enabled = request.form.get('enabled')
             raw = request.form.get('limit_mbps', '')

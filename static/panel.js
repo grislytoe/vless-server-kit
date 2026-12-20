@@ -49,7 +49,7 @@ refreshStatistics();
 async function resumeNetworkJob() {
   const status = document.getElementById('operation-status');
   if (!status?.dataset.networkJob) return;
-  document.querySelectorAll('#network-settings button').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#network-settings button, #torrent-policy button').forEach(button => { button.disabled = true; });
   try {
     const response = await fetch(status.dataset.panel + 'network-status/' + status.dataset.networkJob,
       {cache: 'no-store', credentials: 'same-origin'});
@@ -63,6 +63,7 @@ async function resumeNetworkJob() {
       const network = page.getElementById('network-settings');
       if (!network) throw new Error();
       document.getElementById('network-settings').replaceWith(network);
+      document.querySelectorAll('#torrent-policy button').forEach(button => { button.disabled = false; });
       delete status.dataset.networkJob;
       return;
     }
@@ -116,7 +117,7 @@ document.addEventListener('submit', async (event) => {
   data.set('operation_id', id);
   document.querySelectorAll('button').forEach(button => { button.disabled = true; });
   const progress = form.querySelector('[role="status"]');
-  if (progress) progress.textContent = 'Применяем ограничение…';
+  if (progress) progress.textContent = 'Применяем изменения…';
   status.textContent = 'Применяем изменения. Соединение может кратко прерваться…';
   // Send exactly once: restarting Xray can destroy this HTTP response after
   // the mutation succeeds. Poll a session-owned operation ID instead of retrying.
@@ -137,7 +138,10 @@ document.addEventListener('submit', async (event) => {
       const keys = documentUpdate.querySelector('.keys');
       const count = documentUpdate.getElementById('client-count');
       const network = documentUpdate.getElementById('network-settings');
-      if (network && document.getElementById('network-settings')) {
+      const policy = documentUpdate.getElementById('torrent-policy');
+      if (form.closest('#torrent-policy') && policy) {
+        document.getElementById('torrent-policy').replaceWith(policy);
+      } else if (network && document.getElementById('network-settings')) {
         document.getElementById('network-settings').replaceWith(network);
       } else if (keys && count) {
         document.querySelector('.keys').replaceWith(keys);
@@ -145,7 +149,7 @@ document.addEventListener('submit', async (event) => {
       } else continue;
       status.textContent = result.message;
       if (progress) {
-        const feedback = Array.from(document.querySelectorAll('.speed-form')).find(f => f.action === form.action);
+        const feedback = Array.from(document.querySelectorAll('.speed-form, .torrent-form')).find(f => f.action === form.action);
         if (feedback) feedback.querySelector('[role="status"]').textContent = result.message;
       }
       if (result.status === 'success' && form.matches('.add')) form.reset();

@@ -23,6 +23,7 @@ if os.name == 'posix':
 from config import client_url, server_config, speed_limit, validate, validate_credentials, write
 from panel_setup import password_hash, verify_password, write_auth
 from traffic_stats import TrafficStore, query_snapshot
+from network_transaction import remove_journal
 
 STATE = Path('/var/lib/vless-optimized')
 CONFIG = Path('/usr/local/etc/xray/config.json')
@@ -43,6 +44,8 @@ def validate_clients(clients):
         if value != c['id'] or value in seen or type(c['active']) is not bool:
             raise ValueError('Invalid or duplicate client.')
         speed_limit(c)
+        if type(c.get('allow_torrents', False)) is not bool:
+            raise ValueError('Invalid torrent exception.')
         seen.add(value)
         if not isinstance(c['name'], str) or not 1 <= len(c['name']) <= 80 or any(ord(v) < 32 for v in c['name']):
             raise ValueError('Name must contain 1–80 printable characters.')
@@ -88,10 +91,11 @@ class Manager:
         self.runner(['systemctl', 'restart', 'xray'], check=True, capture_output=True, timeout=30)
         self.runner(['systemctl', 'is-active', '--quiet', 'xray'], check=True, timeout=10)
 
-    def apply(self, clients):
+    def apply(self, clients, *, block_torrents=None):
         """A durable journal recovers crashes between config and state replacement."""
         validate_clients(clients)
-        settings = validate(load(self.state / 'settings.json'))
+        previous = validate(load(self.state / 'settings.json'))
+        settings = previous if block_torrents is None else validate(dict(previous, block_torrents=block_torrents))
         credentials = validate_credentials(load(self.state / 'credentials.json'))
         new_config = server_config(settings, credentials, clients)
         with tempfile.TemporaryDirectory(prefix='apply-', dir=self.state) as tmp:
@@ -100,14 +104,20 @@ class Manager:
             self.runner(['/usr/local/bin/xray', 'run', '-test', '-config', str(staged)],
                         check=True, capture_output=True, timeout=20)
         transaction = self.state / 'pending.json'
-        write(transaction, dict(config=load(self.config), clients=self.initialize()))
+        journal = dict(config=load(self.config), clients=self.initialize())
+        if settings != previous:
+            journal['settings'] = previous
+        write(transaction, journal)
         try:
             self.collect_stats()
             self._install_config(new_config)
             # Restart deliberately closes existing streams, so revocation is immediate.
             self.restart_xray()
-            write(self.state / 'clients.json', clients)
-            transaction.unlink()
+            if settings != previous:
+                write(self.state / 'settings.json', settings)
+            else:
+                write(self.state / 'clients.json', clients)
+            remove_journal(transaction)
         except Exception:
             self.recover()
             raise
@@ -115,19 +125,26 @@ class Manager:
     def recover(self):
         from network_transaction import OutboundTransaction
         OutboundTransaction(self).recover()
+        self.recover_clients()
+
+    def recover_clients(self, restart=True):
         transaction = self.state / 'pending.json'
         if transaction.exists():
             old = load(transaction)
             self._install_config(old['config'])
             write(self.state / 'clients.json', validate_clients(old['clients']))
-            self.restart_xray()
-            transaction.unlink()
+            if 'settings' in old:
+                write(self.state / 'settings.json', validate(old['settings']))
+            if restart:
+                self.restart_xray()
+            remove_journal(transaction)
 
     def dispatch(self, request):
         with self.thread_lock:
             if request.get('action') == 'outbound_info':
                 settings = validate(load(self.state / 'settings.json'))
                 result = {k: settings[k] for k in ('inbound_ip', 'outbound_ip')}
+                result['block_torrents'] = settings.get('block_torrents', False)
                 job = self.state / 'outbound-job.json'
                 result['job'] = load(job) if job.exists() else None
                 return result
@@ -198,18 +215,40 @@ class Manager:
         action = request.get('action')
         if action == 'list':
             s, c = load(self.state / 'settings.json'), load(self.state / 'credentials.json')
-            return [dict(v, link=client_url(s, dict(c, uuid=v['id']), v['name']) if v['active'] else '')
+            return [dict(v, block_torrents=s.get('block_torrents', False),
+                         link=client_url(s, dict(c, uuid=v['id']), v['name']) if v['active'] else '')
                     for v in clients]
+        if action in ('torrent_policy', 'torrent_exception'):
+            enabled = request.get('enabled')
+            if type(enabled) is not bool:
+                raise ValueError('Expected explicit torrent policy.')
+            blocking = validate(load(self.state / 'settings.json')).get('block_torrents', False)
+            if action == 'torrent_policy':
+                if enabled != blocking:
+                    self.apply(clients, block_torrents=enabled)
+                return {'ok': True}
         updated = copy.deepcopy(clients)
         if action == 'add':
             updated.append(dict(id=str(uuid.uuid4()), name=request.get('name', '').strip(), active=True,
                                 created=datetime.now(timezone.utc).isoformat()))
-        elif action in ('deactivate', 'delete', 'limit'):
+        elif action in ('deactivate', 'delete', 'limit', 'torrent_exception'):
             value = str(uuid.UUID(request['id']))
             target = next((v for v in updated if v['id'] == value), None)
             if target is None:
                 raise ValueError('Key not found.')
-            if action == 'limit':
+            if action == 'torrent_exception':
+                if not target['active']:
+                    raise ValueError('Active key required.')
+                if enabled == target.get('allow_torrents', False):
+                    return {'ok': True}
+                if enabled:
+                    target['allow_torrents'] = True
+                else:
+                    target.pop('allow_torrents')
+                if not blocking:
+                    write(self.state / 'clients.json', validate_clients(updated))
+                    return {'ok': True}
+            elif action == 'limit':
                 if not target['active'] or 'limit_mbps' not in request:
                     raise ValueError('Active key and explicit rate required.')
                 rate = speed_limit(request)

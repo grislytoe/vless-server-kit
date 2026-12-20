@@ -1,6 +1,16 @@
 {% extends 'base.html' %}{% block content %}
 <header><div><p class="eyebrow">Настройки сервера</p><h1>Сеть</h1></div></header>
 <p id="operation-status" role="status" data-panel="{{ url_for('index') }}"{% if info.job and info.job.status == 'pending' %} data-network-job="{{ info.job.id }}"{% endif %}>{% if operation %}{{ operation.message }}{% elif info.job %}{{ info.job.message }}{% endif %}</p>
+{% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
+<section id="torrent-policy">
+<form class="torrent-form" method="post" action="{{ url_for('torrent_policy') }}" data-confirm="{{ 'Выключить' if info.block_torrents else 'Включить' }} блокировку торрентов? Все устройства могут кратко переподключиться.">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<input type="hidden" name="enabled" value="{{ 'off' if info.block_torrents else 'on' }}">
+<button class="theme-toggle" role="switch" aria-checked="{{ 'true' if info.block_torrents else 'false' }}">Блокировать торрент-трафик<span aria-hidden="true"></span></button>
+<p class="muted small">{{ 'Включено' if info.block_torrents else 'Выключено' }} · Исключения задаются в разделе <a href="{{ url_for('index') }}">«Ключи»</a> и сохраняются при выключении.</p>
+</form>
+<p class="muted small">Xray блокирует распознанные соединения BitTorrent и uTP. Часть зашифрованного трафика может пройти. Изменение перезапускает VPN.</p>
+</section>
 <section id="network-settings"><h2>Исходящий IPv4</h2>
 <dl class="network-values"><dt>Входящий IP — остаётся прежним</dt><dd>{{ info.inbound_ip }}</dd><dt>Текущий исходящий IP</dt><dd id="current-outbound">{{ info.outbound_ip }}</dd></dl>
 <p>Сначала добавьте новый публичный IPv4 у хостера и назначьте его интерфейсу сервера. По возможности оставьте прежний адрес до успешной проверки.</p>

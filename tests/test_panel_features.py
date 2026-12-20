@@ -23,6 +23,8 @@ class PanelFeatureTests(unittest.TestCase):
             action = message['action']
             if action == 'list':
                 return []
+            if action in ('torrent_policy', 'torrent_exception'):
+                return dict(ok=True)
             if action == 'appearance_save':
                 self.data['newyear'] = message['newyear']
             if action.startswith('appearance_'):
@@ -70,6 +72,26 @@ class PanelFeatureTests(unittest.TestCase):
             self.assertIn('aria-current="page"', result.get_data(as_text=True))
             self.assertIn('role="switch"', result.get_data(as_text=True))
             self.assertNotIn('>Оформление</a>', result.get_data(as_text=True))
+
+    def test_torrent_switches_are_explicit_protected_and_sent_once(self):
+        key = str(uuid.uuid4())
+        self.login()
+        for path, action in [('/network/torrents', 'torrent_policy'), ('/key/' + key + '/torrents', 'torrent_exception')]:
+            self.assertEqual(self.get(path).status_code, 405)
+            self.assertEqual(self.client.post(self.prefix + path, base_url=self.origin,
+                data=dict(enabled='on')).status_code, 403)
+            self.assertEqual(self.post(path, dict(enabled='on'), headers={'Origin': 'https://other.example'}).status_code, 403)
+            for data in ({}, dict(enabled='yes'), dict(enabled=['on', 'off'])):
+                self.assertEqual(self.post(path, data).status_code, 400)
+            for value in ('on', 'off'):
+                data = dict(enabled=value, operation_id=str(uuid.uuid4()))
+                self.assertEqual(self.post(path, data).json['status'], 'success')
+                self.assertEqual(self.post(path, data).status_code, 409)
+                self.assertEqual(self.calls[-1]['action'], action)
+                self.assertIs(self.calls[-1]['enabled'], value == 'on')
+                if action == 'torrent_exception':
+                    self.assertEqual(self.calls[-1]['id'], key)
+            self.assertEqual(sum(m['action'] == action for m in self.calls), 2)
 
     def test_network_is_async_session_owned_and_rejects_bad_ips_and_csrf(self):
         self.login()

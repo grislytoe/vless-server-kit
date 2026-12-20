@@ -24,7 +24,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import DEFAULTS, client_config, new_credentials, nginx_config, server_config, write
-from probe import available_port, wait_port, udp_probe
+from probe import available_port, wait_port, udp_probe, recv_exact
 from traffic_stats import TrafficStore, query_snapshot
 from admin import Manager
 from network_transaction import OutboundTransaction
@@ -42,6 +42,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         SOURCES.append(self.client_address[0])
         self.send_response(200)
+        if self.path.endswith('?ping'):
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         repeats = 4 if self.path.endswith('?bench') else 1
         self.send_header("Content-Length", str(len(PAYLOAD) * repeats))
         self.end_headers()
@@ -66,6 +70,51 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionResetError:
             # Expected when revocation deliberately closes existing Xray streams.
             pass
+
+
+# Synthetic protocol handshakes sent only to loopback sinks, never to peers.
+BT = b'\x13BitTorrent protocol' + bytes(8) + b'i' * 20 + b'p' * 20
+UTP = b'\x41\x00\x01\x02' + bytes(16)
+
+
+class PeerTCP(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(4)
+        if recv_exact(self.request, len(BT)) == BT:
+            self.server.received += 1
+            self.request.sendall(b'ok')
+
+
+class PeerUDP(socketserver.BaseRequestHandler):
+    def handle(self):
+        packet, sock = self.request
+        if packet == UTP:
+            self.server.received += 1
+            sock.sendto(b'ok', self.client_address)
+
+
+def peer_test(proxy, sink, udp, allowed):
+    before = sink.received
+    address = b'\x01\x7f\x00\x00\x01' + sink.server_address[1].to_bytes(2, 'big')
+    with socket.create_connection(('127.0.0.1', proxy), timeout=5) as control:
+        control.sendall(b'\x05\x01\x00')
+        assert recv_exact(control, 2) == b'\x05\x00'
+        control.sendall(b'\x05\x03\x00\x01' + bytes(6) if udp else b'\x05\x01\x00' + address)
+        reply = recv_exact(control, 10)
+        assert reply[:4] == b'\x05\x00\x00\x01'
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as packet:
+            if udp:
+                packet.sendto(bytes(3) + address + UTP, ('127.0.0.1', int.from_bytes(reply[-2:], 'big')))
+            else:
+                control.sendall(BT)
+            channel = packet if udp else control
+            channel.settimeout(5 if allowed else 1.2)
+            try:
+                response = channel.recv(128)
+            except (socket.timeout, ConnectionResetError):
+                response = b''
+            assert response.endswith(b'ok') == allowed, (udp, allowed, 'unexpected peer response')
+            assert sink.received == before + int(allowed), (udp, allowed, 'unexpected peer delivery')
 
 
 class DNSHandler(socketserver.BaseRequestHandler):
@@ -187,6 +236,13 @@ def main():
             stack.callback(dns.shutdown)
             threading.Thread(target=dns.serve_forever, daemon=True).start()
             dns_port = dns.server_address[1]
+            tcp_peer = socketserver.ThreadingTCPServer(('127.0.0.1', 0), PeerTCP)
+            udp_peer = socketserver.ThreadingUDPServer(('127.0.0.1', 0), PeerUDP)
+            for sink in (tcp_peer, udp_peer):
+                sink.received = 0
+                stack.callback(sink.server_close)
+                stack.callback(sink.shutdown)
+                threading.Thread(target=sink.serve_forever, daemon=True).start()
             socks = available_port()
             clients = [dict(id=c['uuid'], name='First', active=True), dict(id=other['uuid'], name='Second', active=True)]
             api_port = available_port()
@@ -195,7 +251,9 @@ def main():
             # default private-network protection and has no such override.
             server_cfg["outbounds"][0]["settings"] = {"finalRules": [
                 {"action": "allow", "ip": ["127.0.0.1"], "port": http_port},
-                {"action": "allow", "ip": ["127.0.0.1"], "port": dns_port}]}
+                {"action": "allow", "ip": ["127.0.0.1"], "port": dns_port},
+                {"action": "allow", "ip": ["127.0.0.1"], "port": tcp_peer.server_address[1]},
+                {"action": "allow", "ip": ["127.0.0.1"], "port": udp_peer.server_address[1]}]}
             write(root / "server.json", server_cfg)
             client_cfg = client_config(s, c, socks_port=socks, address=s["inbound_ip"])
             client_cfg['outbounds'][0]['sendThrough'] = '127.0.0.2'
@@ -266,6 +324,8 @@ def main():
                     assert int(timing[1]) == len(PAYLOAD) * 4
                     return float(timing[0])
                 fetch()
+                latency = median(float(subprocess.run(command + ['-o', os.devnull, '-w', '%{time_starttransfer}',
+                    url + '?ping'], capture_output=True, check=True, text=True).stdout) * 1000 for _ in range(9))
                 size = len(PAYLOAD) * 4 * 8 / 1e6
                 single = median(size / fetch() for _ in range(3))
                 parallel = []
@@ -274,13 +334,29 @@ def main():
                         start_time = time.monotonic()
                         list(pool.map(lambda _: fetch(), range(4)))
                         parallel.append(4 * size / (time.monotonic() - start_time))
-                print(f'Loopback {label}: 1 stream {single:.1f}, 4 combined {median(parallel):.1f} Mbps')
+                print(f'Loopback {label}: TTFB {latency:.2f} ms, 1 stream {single:.1f}, 4 combined {median(parallel):.1f} Mbps')
             if args.benchmark:
                 benchmark('direct HTTP', ['curl', '--noproxy', '*', '-fsS', '--max-time', '15'])
                 benchmark('stock XHTTP', other_curl)
+            for sink in (tcp_peer, udp_peer):
+                peer_test(socks, sink, sink is udp_peer, True)
+            # Same unthrottled users, same destination, filtering enabled.
+            stop(server)
+            filtered = server_config(dict(s, block_torrents=True), c, clients,
+                                     stats_address=f'127.0.0.1:{api_port}')
+            filtered['outbounds'][0] = server_cfg['outbounds'][0]
+            write(root / 'server.json', filtered)
+            server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
+            wait_port(s['port'], server)
+            assert subprocess.run(other_curl + [url], capture_output=True, check=True).stdout == PAYLOAD
+            for sink in (tcp_peer, udp_peer):
+                peer_test(other_port, sink, sink is udp_peer, False)
+            if args.benchmark:
+                benchmark('XHTTP with filtering', other_curl)
             # Limit one UUID across parallel requests, keep the other direct.
             stop(server)
-            capped = server_config(s, c, [dict(clients[0], limit_mbps=16), clients[1]],
+            capped = server_config(dict(s, block_torrents=True), c,
+                                   [dict(clients[0], limit_mbps=16), dict(clients[1], allow_torrents=True)],
                                    stats_address=f'127.0.0.1:{api_port}')
             capped['outbounds'][0] = server_cfg['outbounds'][0]
             relay_port = available_port()
@@ -309,8 +385,10 @@ def main():
                         return subprocess.run(command + [url], check=True, capture_output=True).stdout
                     # Warm both clients, then time the same payload and destination.
                     await asyncio.to_thread(udp_probe, socks, resolvers=('127.0.0.1',), dns_port=dns_port)
-                    if args.benchmark:
-                        await asyncio.to_thread(benchmark, 'unlimited XHTTP with another key capped', other_curl)
+                    for sink in (tcp_peer, udp_peer):
+                        await asyncio.to_thread(peer_test, other_port, sink, sink is udp_peer, True)
+                        await asyncio.to_thread(peer_test, socks, sink, sink is udp_peer, False)
+                    print('PASS: BitTorrent TCP and uTP blocked before rate limiting, exception reaches both peers.')
                     started = time.monotonic()
                     limited_tasks = [asyncio.create_task(asyncio.to_thread(transfer, curl)) for _ in range(2)]
                     assert await asyncio.to_thread(transfer, other_curl) == PAYLOAD
@@ -336,6 +414,8 @@ def main():
             write(root / 'server.json', server_cfg)
             server = start(stack, [args.xray, 'run', '-config', str(root / 'server.json')], log)
             wait_port(s['port'], server)
+            for sink in (tcp_peer, udp_peer):
+                peer_test(socks, sink, sink is udp_peer, True)
             # Exercise the production transaction with real core restarts, existing
             # clients and persistent traffic. Only network preflight and public exit
             # services are replaced with deterministic loopback checks on this lab.

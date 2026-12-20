@@ -117,6 +117,7 @@ def main():
                             'Смена IP завершена. Ключи и статистика сохранены.' if changed else
                             'Операция прервана. Сохранённые сетевые настройки восстановлены; проверьте журнал службы.')
                 if args.boot_recover:
+                    manager.recover_clients(restart=False)
                     # A required boot unit must not reacquire this lock on later
                     # key/IP restarts while the caller already holds it.
                     write('/run/vless-optimized-lock/outbound-recovered', 'ready\n')

@@ -75,6 +75,80 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.manager._dispatch(dict(action='limit', id=before[1]['id'], limit_mbps=5))
 
+    def test_torrents_precedence_exceptions_and_new_keys(self):
+        dispatch = self.manager._dispatch
+        def current():
+            return json.loads(self.config.read_text())
+        key = self.credentials['uuid']
+        original = dispatch(dict(action='list'))[0]['link']
+        exception = dict(action='torrent_exception', id=key, enabled=True)
+        policy = dict(action='torrent_policy', enabled=True)
+        dispatch(exception)
+        self.assertFalse(self.calls)
+        dispatch(policy)
+        self.assertFalse(current()['inbounds'][0]['sniffing']['enabled'])
+        dispatch(dict(action='add', name='default'))
+        other = self.manager.initialize()[1]['id']
+        for target in (key, other):
+            dispatch(dict(action='limit', id=target, limit_mbps=20))
+        cfg = current()
+        self.assertTrue(cfg['inbounds'][0]['sniffing']['enabled'])
+        self.assertNotIn('sniffing', cfg['inbounds'][1])
+        rules = cfg['routing']['rules']
+        self.assertEqual(rules[0], dict(inboundTag=['vless-xhttp'], user=[other],
+            protocol=['bittorrent'], outboundTag='block-bittorrent'))
+        self.assertEqual([r['user'][0] for r in rules[1:]], [key, other])
+        self.assertTrue(all(r['outboundTag'].startswith('limit-') for r in rules[1:]))
+        self.assertEqual(cfg['outbounds'][-1]['protocol'], 'blackhole')
+        self.calls.clear()
+        dispatch(policy)
+        dispatch(exception)
+        self.assertFalse(self.calls)
+        dispatch(dict(policy, enabled=False))
+        self.assertFalse(current()['inbounds'][0]['sniffing']['enabled'])
+        self.assertEqual(len(current()['routing']['rules']), 2)
+        dispatch(policy)
+        self.assertEqual(current()['routing']['rules'][0]['user'], [other])
+        dispatch(dict(exception, enabled=False))
+        self.assertEqual(current()['routing']['rules'][0]['user'], [key, other])
+        self.assertEqual(dispatch(dict(action='list'))[0]['link'], original)
+        dispatch(dict(action='deactivate', id=key))
+        self.assertEqual(current()['routing']['rules'][0]['user'], [other])
+        with self.assertRaises(ValueError):
+            dispatch(exception)
+
+    def test_torrents_refuse_malformed_policy(self):
+        for value in (0, 1, None, 'true', [], {}):
+            for action in ('torrent_exception', 'torrent_policy'):
+                with self.assertRaises(ValueError):
+                    self.manager._dispatch(dict(action=action, enabled=value, id=self.credentials['uuid']))
+            with self.assertRaises(ValueError):
+                validate_clients([dict(self.manager.initialize()[0], allow_torrents=value)])
+            with self.assertRaises(ValueError):
+                server_config(dict(DEFAULTS, block_torrents=value), self.credentials)
+        self.assertFalse(self.calls)
+
+    def test_torrents_restart_failure_and_boot_recovery(self):
+        before = json.loads(self.config.read_text())
+        previous = self.manager.initialize()
+        def fail_once(command, **kwargs):
+            if command == ['systemctl', 'restart', 'xray'] and not self.calls:
+                self.calls.append(command)
+                raise subprocess.CalledProcessError(1, command)
+            return subprocess.CompletedProcess(command, 0)
+        self.manager.runner = fail_once
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.manager._dispatch(dict(action='torrent_policy', enabled=True))
+        self.assertEqual(before, json.loads(self.config.read_text()))
+        self.assertEqual(DEFAULTS, json.loads((self.root / 'settings.json').read_text()))
+        self.manager._dispatch(dict(action='torrent_policy', enabled=True))
+        write(self.root / 'pending.json', dict(config=before, clients=previous, settings=DEFAULTS))
+        self.manager.runner = lambda *a, **k: self.fail('Restart requested during boot')
+        self.manager.recover_clients(restart=False)
+        self.assertEqual(before, json.loads(self.config.read_text()))
+        self.assertEqual(DEFAULTS, json.loads((self.root / 'settings.json').read_text()))
+        self.assertFalse((self.root / 'pending.json').exists())
+
     def test_bad_limit_rejected_before_restart(self):
         key = self.credentials['uuid']
         for rate in (True, 1.5, None, -1, 10001, '50'):

@@ -7,7 +7,7 @@
 {% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
 <section><h2>Новое подключение</h2><form class="add" action="{{ url_for('add') }}" method="post">
 <input type="hidden" name="csrf" value="{{ session.csrf }}"><label>Название устройства<input name="name" maxlength="80" placeholder="Например, домашний ПК" required></label><button>Создать ключ</button></form>
-<p class="muted small">Каждое изменение ключей перезапускает VPN. Подключённые устройства могут переподключиться.</p></section>
+<p class="muted small">При изменении ключей устройства могут кратко переподключиться.</p></section>
 <div class="keys">{% for client in clients %}<article><div class="key-main"><div class="key-heading"><h2>{{ client.name }}</h2><span class="badge {% if not client.active %}inactive{% endif %}">{{ 'Активен' if client.active else 'Отключён' }}</span></div>
 <p class="muted small created">Создан: {{ client.created[:19] | replace('T', ' ') }} UTC</p>
 <div class="traffic-stats" data-stats-key="{{ client.id }}" data-enabled="{{ '1' if client.active else '0' }}">
@@ -22,6 +22,13 @@
 <label class="speed-value"><input type="number" min="1" max="10000" step="1" inputmode="numeric" name="limit_mbps" value="{{ client.limit_mbps or '' }}" required{% if not client.limit_mbps %} disabled{% endif %}>Мбит/с</label>
 <button class="secondary">Применить</button>
 <p class="muted small" role="status">{% if client.limit_mbps %}Сейчас до {{ client.limit_mbps }} Мбит/с на загрузку и столько же на отдачу.{% else %}Сейчас без ограничения.{% endif %} Лимит общий для всех устройств с этим ключом.</p>
+</form>
+<form class="torrent-form" method="post" action="{{ url_for('update', key_id=client.id, action='torrents') }}" data-confirm="{{ 'Снять исключение' if client.allow_torrents else 'Разрешить торренты' }} для этого ключа? При включённой блокировке все устройства могут кратко переподключиться.">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<input type="hidden" name="enabled" value="{{ 'off' if client.allow_torrents else 'on' }}">
+<button class="theme-toggle" role="switch" aria-checked="{{ 'true' if client.allow_torrents else 'false' }}">Разрешить торренты для этого ключа<span aria-hidden="true"></span></button>
+<p class="muted small">{% if client.block_torrents %}{{ 'Исключение активно.' if client.allow_torrents else 'Распознанные торренты блокируются.' }}{% else %}В разделе <a href="{{ url_for('network_page') }}">«Сеть»</a> блокировка выключена. {{ 'Исключение сохранено.' if client.allow_torrents else 'Исключение можно задать заранее.' }}{% endif %}</p>
+<p role="status" class="small"></p>
 </form>
 <label>Ссылка для HAPP<input class="link" readonly id="key-{{ client.id }}" value="{{ client.link }}"></label>
 <div class="actions"><button class="secondary" type="button" data-copy="key-{{ client.id }}">Копировать ссылку</button></div>

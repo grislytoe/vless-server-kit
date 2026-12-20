@@ -33,3 +33,13 @@ textarea{display:block;width:100%;min-height:400px;resize:vertical;margin:8px 0 
   .speed-form{column-gap:12px}
   .speed-value input{width:80px}
 }
+
+.torrent-form .theme-toggle{padding:4px 0;text-align:left;gap:14px}
+.torrent-form .theme-toggle span{flex:none}
+.torrent-form .theme-toggle[aria-checked=true] span{background:#436147}
+.torrent-form p{margin:2px 0 0}
+.torrent-form a{color:inherit;text-underline-offset:2px}
+.torrent-form [role=status]:empty{display:none}
+.key-main .torrent-form{border-top:1px solid var(--line);padding:10px 0 20px}
+#torrent-policy .theme-toggle{font-size:17px;font-weight:650}
+#torrent-policy>p{margin:6px 0 0}
