@@ -27,6 +27,17 @@ class QuietHandler(WSGIRequestHandler):
         pass  # Do not log session paths.
 
 
+def scan_preview(image):
+    # A lazy image in a newly opened details element may already have a
+    # visible border and alt text while the PNG is still being generated.
+    image.scroll_into_view_if_needed()
+    image.evaluate('(img) => img.decode()')
+    pixels = np.asarray(Image.open(io.BytesIO(image.screenshot())).convert('RGB'))
+    result = zxingcpp.read_barcode(pixels)
+    assert result is not None, f'Unable to scan rendered QR of size {pixels.shape[:2]}'
+    return result.text
+
+
 def main():
     port = available_port()
     prefix = '/manage-' + secrets.token_hex(16)
@@ -162,8 +173,7 @@ def main():
                             expect(page.locator('#client-count')).to_have_text('1 активных · 1 всего')
                             preview = page.locator('img.qr-preview')
                             expect(preview).to_be_visible()
-                            decoded = zxingcpp.read_barcode(np.asarray(Image.open(io.BytesIO(preview.screenshot())).convert('RGB')))
-                            assert decoded is not None and decoded.text == clients[0]['link']
+                            assert scan_preview(preview) == clients[0]['link']
                             download = page.get_by_role('link', name='Скачать QR')
                             assert download.is_visible()
                             assert len(clients) == 1
@@ -279,9 +289,9 @@ def main():
                             expect(page.get_by_label('Резервная ссылка для HAPP')).to_have_value(clients[0]['backup_link'])
                             alt = page.locator('.backup-profile img')
                             expect(alt).to_be_visible()
-                            qr = zxingcpp.read_barcode(np.asarray(Image.open(io.BytesIO(alt.screenshot())).convert('RGB')))
-                            assert qr is not None and qr.text == clients[0]['backup_link']
-                            assert ':62443?' in qr.text and ':48000?' in clients[0]['link']
+                            qr = scan_preview(alt)
+                            assert qr == clients[0]['backup_link']
+                            assert ':62443?' in qr and ':48000?' in clients[0]['link']
                             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                             exemption = page.get_by_role('switch', name='Разрешить торренты для этого ключа')
                             expect(exemption).to_have_attribute('aria-checked', 'false')

@@ -403,11 +403,13 @@ def create_app(auth=None, transport=rpc):
             abort(404)
         output = io.BytesIO()
         preview = request.args.get('preview') == '1'
-        code = qrcode.QRCode(box_size=2 if preview else 8, border=4,
-                             error_correction=qrcode.constants.ERROR_CORRECT_M)
         profile = request.args.get('profile', 'primary')
         if profile not in ('primary', 'backup') or (profile == 'backup' and not client.get('backup_link')):
             abort(404)
+        # The expandable backup panel has room for a larger, integer-scale preview.
+        box = 3 if profile == 'backup' else 2
+        code = qrcode.QRCode(box_size=box if preview else 8, border=4,
+                             error_correction=qrcode.constants.ERROR_CORRECT_M)
         code.add_data(client['backup_link'] if profile == 'backup' else client['link'])
         code.make(fit=True)
         code.make_image(fill_color='black', back_color='white').save(output, format='PNG')
