@@ -19,6 +19,13 @@ DEFAULTS = dict(domain="vpn.example.com", inbound_ip="192.0.2.10",
                 outbound_ip="192.0.2.11", port=443, fallback_port=26869)
 
 
+def validate_ports(primary, backup, fallback=26869):
+    if (type(primary) is not int or type(backup) is not int or primary == backup
+            or not 1 <= primary <= 65535 or not 0 <= backup <= 65535
+            or any(port in (22, 80, fallback, 26870) for port in (primary, backup))):
+        raise ValueError('Invalid or conflicting VPN ports.')
+
+
 def validate(settings):
     domain = settings["domain"]
     if len(domain) > 253 or not re.fullmatch(
@@ -30,12 +37,10 @@ def validate(settings):
         ipaddress.IPv4Address(settings[name])
     if settings["inbound_ip"] == settings["outbound_ip"]:
         raise ValueError("Inbound and outbound IPs must differ for this deployment.")
-    for key in ("port", "fallback_port"):
-        if type(settings[key]) is not int or not 1024 <= settings[key] <= 65535:
-            if key != "port" or settings[key] != 443:
-                raise ValueError("Invalid port.")
-    if settings["port"] in (22, 80) or settings["fallback_port"] in (22, 80, settings["port"]):
-        raise ValueError("SSH, HTTP, public and fallback ports must not conflict.")
+    fallback = settings['fallback_port']
+    if type(fallback) is not int or not 1024 <= fallback <= 65535 or fallback == 26870:
+        raise ValueError('Invalid fallback port.')
+    validate_ports(settings['port'], settings.get('backup_port', 0), fallback)
     if settings.get("fingerprint", "firefox") not in ("chrome", "firefox"):
         raise ValueError("Unsupported fingerprint.")
     if "panel_path" in settings and not re.fullmatch(r"/manage-[0-9a-f]{32}", settings["panel_path"]):
@@ -93,6 +98,10 @@ def server_config(settings, credentials, clients=None, stats_address='/run/xray-
             "streamSettings": {"sockopt": {"domainStrategy": "UseIPv4"}}}],
     }
 
+    # One inbound, one tag and one set of authenticated user counters and rules.
+    if s.get('backup_port'):
+        result['inbounds'][0]['port'] = f"{s['port']},{s['backup_port']}"
+
     # Match the authenticated public inbound before any speed route. An
     # exception falls through to its normal rate limit, never straight to direct.
     rules = []
@@ -122,6 +131,11 @@ def server_config(settings, credentials, clients=None, stats_address='/run/xray-
             protocol='vless', settings=dict(clients=internal, decryption='none')))
     if blocked:
         result['outbounds'].append(dict(tag='block-bittorrent', protocol='blackhole'))
+    if s.get('panel_path') and 443 not in (s['port'], s.get('backup_port')):
+        # Keep HTTPS on the original origin without accepting ANY VPN user on 443.
+        # The normal REALITY fallback supplies the same PROXY header to Nginx.
+        result['inbounds'].append(dict(result['inbounds'][0], tag='panel-https', port=443,
+            settings=dict(clients=[], decryption='none'), sniffing=dict(enabled=False)))
     if rules:
         result['routing'] = dict(rules=rules)
     return result
@@ -134,13 +148,19 @@ def speed_limit(client):
     return value
 
 
-def client_config(settings, credentials, socks_port=10808, address=None):
+def connection_port(settings, backup):
+    if backup and not settings.get('backup_port'):
+        raise ValueError('Backup disabled.')
+    return settings['backup_port'] if backup else settings['port']
+
+
+def client_config(settings, credentials, socks_port=10808, address=None, *, backup=False):
     s, c = validate(settings), validate_credentials(credentials)
     return {"log": {"access": "none", "loglevel": "warning"},
         "inbounds": [{"listen": "127.0.0.1", "port": socks_port,
             "protocol": "socks", "settings": {"auth": "noauth", "udp": True}}],
         "outbounds": [{"protocol": "vless", "settings": {"vnext": [{
-            "address": address or s["domain"], "port": s["port"],
+            "address": address or s["domain"], "port": connection_port(s, backup),
             "users": [{"id": c["uuid"], "encryption": "none"}]}]},
             "streamSettings": {"network": "xhttp", "security": "reality",
                 "realitySettings": {"serverName": s["domain"], "fingerprint": s.get("fingerprint", "firefox"),
@@ -148,12 +168,15 @@ def client_config(settings, credentials, socks_port=10808, address=None):
                 "xhttpSettings": {"path": c["path"], "mode": "auto"}}}]}
 
 
-def client_url(settings, credentials, name="HAPP-XHTTP"):
+def client_url(settings, credentials, name="HAPP-XHTTP", *, backup=False):
     s, c = validate(settings), validate_credentials(credentials)
     params = {"encryption": "none", "security": "reality", "sni": s["domain"],
         "fp": s.get("fingerprint", "firefox"), "pbk": c["public_key"], "sid": c["short_id"],
         "type": "xhttp", "path": c["path"], "mode": "auto"}
-    return f"vless://{c['uuid']}@{s['domain']}:{s['port']}?{urlencode(params)}#{quote(name, safe='')}"
+    port = connection_port(s, backup)
+    if backup:
+        name = f'{name} · Резерв {port}'
+    return f"vless://{c['uuid']}@{s['domain']}:{port}?{urlencode(params)}#{quote(name, safe='')}"
 
 
 def nginx_config(settings, tls=False):
@@ -185,8 +208,13 @@ server {{
         if s.get("panel_path"):
             p = s["panel_path"]
             panel = f"""
-    location = {p} {{ access_log off; return 302 {p}/; }}
+    location = {p} {{
+        access_log off;
+        if ($proxy_protocol_server_port != 443) {{ return 404; }}
+        return 302 {p}/;
+    }}
     location ^~ {p}/ {{
+        if ($proxy_protocol_server_port != 443) {{ return 404; }}
         access_log off;
         client_max_body_size 800k;
         limit_req zone=vless_panel burst=20 nodelay;
@@ -233,11 +261,11 @@ server {{
 
 def write(path, value, private=True):
     path = Path(path)
-    data = json.dumps(value, indent=2) + "\n" if not isinstance(value, str) else value
+    data = value if isinstance(value, (str, bytes)) else json.dumps(value, indent=2) + "\n"
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
-            file.write(data)
+        with os.fdopen(fd, "wb") as file:
+            file.write(data if isinstance(data, bytes) else data.encode('utf-8'))
             file.flush()
             os.fsync(file.fileno())
         if os.name != "nt":

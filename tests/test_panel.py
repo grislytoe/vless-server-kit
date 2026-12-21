@@ -77,6 +77,21 @@ class PanelTests(unittest.TestCase):
             self.assertIn(value, response.headers['Set-Cookie'])
         self.assertNotEqual(before, self.csrf())
 
+    def test_backup_qr_requires_enabled_profile(self):
+        self.login()
+        key = self.keys[0]['id']
+        response = self.get(f'/key/{key}/qr.png')
+        backup = f'/key/{key}/qr.png?profile=backup'
+        self.assertEqual(self.get(backup).status_code, 404)
+        self.keys[0].update(backup_port=62443, backup_link=self.keys[0]['link'].replace(':443?', ':62443?'))
+        alternate = self.get(backup)
+        self.assertEqual(alternate.status_code, 200)
+        self.assertNotEqual(alternate.data, response.data)
+        self.assertIn('-backup.png', alternate.headers['Content-Disposition'])
+        self.assertEqual(self.get(f'/key/{key}/qr.png?profile=unknown').status_code, 404)
+        self.keys[0]['active'] = False
+        self.assertEqual(self.get(backup).status_code, 404)
+
     def test_add_revoke_delete_and_qr(self):
         self.login()
         key = self.keys[0]['id']

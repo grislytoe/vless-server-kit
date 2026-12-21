@@ -55,8 +55,22 @@ def main():
         if message['action'] == 'torrent_exception':
             next(v for v in clients if v['id'] == message['id'])['allow_torrents'] = message['enabled']
             return dict(ok=True)
+        if message['action'] == 'vpn_ports':
+            preferences.update(port=message['port'], backup_port=message['backup_port'])
+            for item in clients:
+                item['port'] = message['port']
+                item['backup_port'] = message['backup_port']
+                main = item['link'].split('?')[0]
+                item['link'] = item['link'].replace(main, main.rsplit(':', 1)[0] + ':' + str(message['port']))
+                if message['backup_port']:
+                    item['backup_link'] = item['link'].replace(':' + str(message['port']) + '?',
+                        ':' + str(message['backup_port']) + '?') + '-backup'
+                else:
+                    item.pop('backup_link', None)
+            return dict(ok=True)
         if message['action'] == 'outbound_info':
             return dict(inbound_ip='9.9.9.9', outbound_ip=preferences['outbound'],
+                        port=preferences.get('port', 443), backup_port=preferences.get('backup_port', 0),
                         block_torrents=preferences['block_torrents'], job=job or None)
         if message['action'] == 'outbound_start':
             job.update(id=message['id'], status='success', message='Исходящий IP изменён. Ключи и статистика сохранены.')
@@ -201,6 +215,29 @@ def main():
                             policy = page.get_by_role('switch', name='Блокировать торрент-трафик')
                             expect(policy).to_have_attribute('aria-checked', 'false')
                             page.get_by_label('Новый исходящий IPv4').fill('8.8.4.4')
+                            main_port = page.get_by_label('Основной TCP-порт')
+                            spare_port = page.get_by_label('Номер резервного порта')
+                            expect(main_port).to_have_value('443')
+                            expect(spare_port).to_be_disabled()
+                            page.get_by_role('checkbox', name='Резервный TCP-порт').check()
+                            main_port.fill('48000')
+                            spare_port.fill('48000')
+                            apply_ports = page.get_by_role('button', name='Проверить и применить')
+                            apply_ports.click()
+                            expect(page.locator('#operation-status')).to_contain_text('разные целые номера портов')
+                            spare_port.fill('62443')
+                            def check_port(route):
+                                assert route.request.method == 'HEAD'
+                                assert 'cookie' not in route.request.all_headers()
+                                route.fulfill(status=200, body='')
+                            page.route('https://127.0.0.1:48000/', check_port)
+                            page.route('https://127.0.0.1:62443/', lambda route: route.abort())
+                            page.once('dialog', lambda dialog: dialog.accept())
+                            apply_ports.click()
+                            expect(page.locator('.port-state')).to_contain_text('48000')
+                            expect(page.locator('.port-probes')).to_contain_text('доступен из этого браузера')
+                            expect(page.locator('.port-probes .problem')).to_contain_text('62443')
+                            expect(page.get_by_label('Новый исходящий IPv4')).to_have_value('8.8.4.4')
                             warning = 'Фильтр не гарантирует блокировку всего торрент-трафика.'
                             prompts = []
                             def cancel_policy(dialog):
@@ -238,6 +275,14 @@ def main():
                             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                             page.get_by_role('switch', name='Новогодняя тема').click()
                             expect(page.get_by_role('switch', name='Новогодняя тема')).to_have_attribute('aria-checked', 'false')
+                            page.locator('.backup-profile summary').click()
+                            expect(page.get_by_label('Резервная ссылка для HAPP')).to_have_value(clients[0]['backup_link'])
+                            alt = page.locator('.backup-profile img')
+                            expect(alt).to_be_visible()
+                            qr = zxingcpp.read_barcode(np.asarray(Image.open(io.BytesIO(alt.screenshot())).convert('RGB')))
+                            assert qr is not None and qr.text == clients[0]['backup_link']
+                            assert ':62443?' in qr.text and ':48000?' in clients[0]['link']
+                            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                             exemption = page.get_by_role('switch', name='Разрешить торренты для этого ключа')
                             expect(exemption).to_have_attribute('aria-checked', 'false')
                             page.once('dialog', lambda dialog: dialog.dismiss())

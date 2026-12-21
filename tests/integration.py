@@ -23,8 +23,8 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import DEFAULTS, client_config, new_credentials, nginx_config, server_config, write
-from probe import available_port, wait_port, udp_probe, recv_exact
+from config import DEFAULTS, client_config, nginx_config, server_config, write
+from probe import available_port, wait_port, udp_probe, recv_exact, fetch_archive
 from traffic_stats import TrafficStore, query_snapshot
 from torrent_events import BlockEvents, Notification
 from admin import Manager
@@ -50,6 +50,10 @@ class Handler(BaseHTTPRequestHandler):
         repeats = 4 if self.path.endswith('?bench') else 1
         self.send_header("Content-Length", str(len(PAYLOAD) * repeats))
         self.end_headers()
+        if self.path == '/cut':
+            self.wfile.write(PAYLOAD[:16384])
+            self.close_connection = True
+            return
         for _ in range(repeats):
             self.wfile.write(PAYLOAD)
 
@@ -146,6 +150,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--xray", required=True)
     p.add_argument("--nginx", required=True)
+    p.add_argument("--client-core", help="Optional compatible client executable, e.g. the core packaged with Happ")
     p.add_argument("--openssl", required=True)
     p.add_argument("--benchmark", action="store_true", help="Local loopback throughput only")
     args = p.parse_args()
@@ -159,7 +164,28 @@ def main():
             check=True, capture_output=True)
         s = dict(DEFAULTS, domain="lab.example.test", inbound_ip="127.0.0.1", outbound_ip="127.0.0.2",
                  port=available_port(), fallback_port=available_port())
-        c = new_credentials(args.xray)
+        s['backup_port'] = available_port()
+        # Exercise the installer's first-run generators before any key changes.
+        fresh = root / 'fresh'
+        fresh.mkdir()
+        def generate(*args):
+            subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'config.py'),
+                *args, '--settings', 'settings.json'], cwd=fresh, check=True, capture_output=True)
+        generate('settings', '--domain', s['domain'], '--inbound', s['inbound_ip'], '--outbound', s['outbound_ip'])
+        generate('credentials', '--credentials', 'credentials.json', '--xray', str(Path(args.xray).resolve()))
+        manager = Manager(fresh)
+        manager.initialize()
+        generate('render', '--credentials', 'credentials.json', '--output', 'generated')
+        settings = json.loads((fresh / 'settings.json').read_text())
+        c = json.loads((fresh / 'credentials.json').read_text())
+        first = manager._dispatch({'action': 'list'})[0]
+        generated = fresh / 'generated'
+        assert settings['port'] == 443 and not settings.get('backup_port')
+        assert first['link'].split('#')[0] == (generated / 'client.txt').read_text().split('#')[0]
+        assert json.loads((generated / 'client.json').read_text()) == client_config(settings, c)
+        assert json.loads((generated / 'config.json').read_text()) == server_config(settings, c)
+        s['fingerprint'] = settings['fingerprint']
+        print('PASS: first-run settings, credentials, render and panel agree on the default 443 profile.')
         other = dict(c, uuid=str(uuid.uuid4()))
         nginx = nginx_config(s, tls=True).replace("listen 127.0.0.1:80", f"listen 127.0.0.1:{available_port()}")
         nginx = nginx.replace(f"/etc/letsencrypt/live/{s['domain']}/fullchain.pem", cert.as_posix())
@@ -232,6 +258,13 @@ def main():
             stack.callback(http.shutdown)
             threading.Thread(target=http.serve_forever, daemon=True).start()
             http_port = http.server_address[1]
+            https = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Handler))
+            origin_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            origin_tls.load_cert_chain(cert, key)
+            https.socket = origin_tls.wrap_socket(https.socket, server_side=True)
+            threading.Thread(target=https.serve_forever, daemon=True).start()
+            stack.callback(https.shutdown)
+            https_port = https.server_address[1]
             dns = socketserver.ThreadingUDPServer(('127.0.0.1', 0), DNSHandler)
             stack.callback(dns.server_close)
             stack.callback(dns.shutdown)
@@ -252,6 +285,7 @@ def main():
             # default private-network protection and has no such override.
             server_cfg["outbounds"][0]["settings"] = {"finalRules": [
                 {"action": "allow", "ip": ["127.0.0.1"], "port": http_port},
+                {"action": "allow", "ip": ["127.0.0.1"], "port": https_port},
                 {"action": "allow", "ip": ["127.0.0.1"], "port": dns_port},
                 {"action": "allow", "ip": ["127.0.0.1"], "port": tcp_peer.server_address[1]},
                 {"action": "allow", "ip": ["127.0.0.1"], "port": udp_peer.server_address[1]}]}
@@ -271,6 +305,30 @@ def main():
             upload = subprocess.run(curl + ["--data-binary", "@-", url], input=PAYLOAD,
                                     capture_output=True, check=True).stdout
             assert upload.decode() == hashlib.sha256(PAYLOAD).hexdigest()
+            backup_socks = available_port()
+            backup_cfg = client_config(s, c, socks_port=backup_socks, address=s['inbound_ip'], backup=True)
+            write(root / 'backup.json', backup_cfg)
+            backup_client = start(stack, [args.client_core or args.xray, 'run', '-config', str(root / 'backup.json')], log)
+            wait_port(backup_socks, backup_client)
+            backup_curl = [v.replace(str(socks), str(backup_socks)) for v in curl]
+            assert subprocess.run(backup_curl + [url], capture_output=True, check=True).stdout == PAYLOAD
+            udp_probe(backup_socks, resolvers=('127.0.0.1',), dns_port=dns_port)
+            # The HTTPS origin here has a throwaway certificate on loopback.
+            secure_url = f'https://127.0.0.1:{https_port}/data'
+            for command in (curl, backup_curl):
+                assert subprocess.run(command + ['-k', secure_url], check=True, capture_output=True).stdout == PAYLOAD
+                uploaded = subprocess.run(command + ['-k', '--data-binary', '@-', secure_url],
+                                          input=PAYLOAD, check=True, capture_output=True)
+                assert uploaded.stdout == hashlib.sha256(PAYLOAD).hexdigest().encode()
+            print('PASS: 4 MiB HTTPS in both directions on both ports, alternate client UDP.')
+            for proxy in (socks, backup_socks):
+                route = ['--noproxy', '', '--proxy', f'socks5h://127.0.0.1:{proxy}', '-k']
+                size, expected = len(PAYLOAD), hashlib.sha256(PAYLOAD).hexdigest()
+                assert fetch_archive((secure_url, size, expected), route)[0]
+                assert not fetch_archive((secure_url, size, '0' * 64), route)[0]
+                short = fetch_archive((secure_url.replace('/data', '/cut'), size, expected), route)
+                assert not short[0] and '16384/' in short[1], short
+            print('PASS: HTTPS probe rejects a 16 KiB cutoff and wrong digest on both VPN ports.')
             # A second connection exercises reuse/reconnect without touching credentials.
             again = subprocess.run(curl + [f"http://localhost:{http_port}/data"], capture_output=True, check=True).stdout
             assert again == PAYLOAD
@@ -398,10 +456,10 @@ def main():
                     await asyncio.to_thread(udp_probe, socks, resolvers=('127.0.0.1',), dns_port=dns_port)
                     for sink in (tcp_peer, udp_peer):
                         await asyncio.to_thread(peer_test, other_port, sink, sink is udp_peer, True)
-                        await asyncio.to_thread(peer_test, socks, sink, sink is udp_peer, False)
+                        await asyncio.to_thread(peer_test, backup_socks, sink, sink is udp_peer, False)
                     print('PASS: BitTorrent TCP and uTP blocked before rate limiting, exception reaches both peers.')
                     started = time.monotonic()
-                    limited_tasks = [asyncio.create_task(asyncio.to_thread(transfer, curl)) for _ in range(2)]
+                    limited_tasks = [asyncio.create_task(asyncio.to_thread(transfer, cmd)) for cmd in (curl, backup_curl)]
                     assert await asyncio.to_thread(transfer, other_curl) == PAYLOAD
                     assert time.monotonic() - started < 2, 'Unrestricted UUID unexpectedly slowed'
                     results = await asyncio.gather(*limited_tasks)
@@ -461,7 +519,7 @@ def main():
                 store.collect([v['id'] for v in clients], epoch, values)
             manager.collect_stats = collect
             def rotated_probe():
-                for command in (curl, other_curl):
+                for command in (curl, other_curl, backup_curl):
                     assert subprocess.run(command + [url], capture_output=True, check=True).stdout == PAYLOAD
                 assert SOURCES[-2:] == ['127.0.0.3', '127.0.0.3'], SOURCES
                 udp_probe(socks, resolvers=('127.0.0.1',), dns_port=dns_port)
@@ -495,6 +553,15 @@ def main():
             wait_port(s['port'], server)
             denied = subprocess.run(other_curl + ['--max-time', '4', url], capture_output=True)
             assert denied.returncode != 0, 'Revoked client still connects'
+            revoked_port = available_port()
+            write(root / 'revoked.json', client_config(s, other, socks_port=revoked_port,
+                                                       address=s['inbound_ip'], backup=True))
+            revoked = start(stack, [args.xray, 'run', '-config', str(root / 'revoked.json')], log)
+            wait_port(revoked_port, revoked)
+            rejected = [v.replace(str(socks), str(revoked_port)) for v in curl]
+            assert subprocess.run(rejected + ['--max-time', '4', url], capture_output=True).returncode != 0
+            assert subprocess.run(backup_curl + [url], capture_output=True, check=True).stdout == PAYLOAD
+            print('PASS: shared rate limit, filtering and revocation on both ports.')
             assert subprocess.run(curl + [url], capture_output=True, check=True).stdout == PAYLOAD
             epoch, values = sample()
             store = TrafficStore(root / 'traffic.sqlite3')

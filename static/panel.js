@@ -102,11 +102,38 @@ async function refreshStatistics() {
 }
 refreshStatistics();
 
+async function checkPort(button) {
+  const status = button.nextElementSibling;
+  const port = Number(button.dataset.checkPort);
+  const target = new URL('/', location.origin);
+  target.port = String(port);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  button.disabled = true;
+  status.textContent = 'Проверяем HTTPS из этого браузера…';
+  status.classList.remove('problem');
+  try {
+    await fetch(target, {method: 'HEAD', mode: 'no-cors', credentials: 'omit',
+      cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal});
+    status.textContent = 'HTTPS на порту ' + port + ' доступен из этого браузера. Проверьте профиль в HAPP.';
+  } catch {
+    status.classList.add('problem');
+    status.textContent = 'Не удалось проверить HTTPS на порту ' + port + '. Проверьте доступ у хостера, сетевой экран, DNS и ограничения браузера. Панель остаётся на 443.';
+  } finally {
+    clearTimeout(timer);
+    if (!document.querySelector('form[data-pending]')) button.disabled = false;
+  }
+}
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-check-port]');
+  if (button && !button.disabled) checkPort(button);
+});
+
 // Reopening the network section resumes a persisted job without replaying POST.
 async function resumeNetworkJob() {
   const status = document.getElementById('operation-status');
   if (!status?.dataset.networkJob) return;
-  document.querySelectorAll('#network-settings button, #torrent-policy button').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#network-settings button, #torrent-policy button, #port-settings button').forEach(button => { button.disabled = true; });
   try {
     const response = await fetch(status.dataset.panel + 'network-status/' + status.dataset.networkJob,
       {cache: 'no-store', credentials: 'same-origin'});
@@ -120,7 +147,7 @@ async function resumeNetworkJob() {
       const network = page.getElementById('network-settings');
       if (!network) throw new Error();
       document.getElementById('network-settings').replaceWith(network);
-      document.querySelectorAll('#torrent-policy button').forEach(button => { button.disabled = false; });
+      document.querySelectorAll('#torrent-policy button, #port-settings button').forEach(button => { button.disabled = false; });
       delete status.dataset.networkJob;
       return;
     }
@@ -129,6 +156,12 @@ async function resumeNetworkJob() {
 }
 resumeNetworkJob();
 document.addEventListener('change', event => {
+  if (event.target.matches('[name="backup_enabled"]')) {
+    const field = event.target.form.elements.backup_port;
+    field.disabled = !event.target.checked;
+    if (!field.disabled) field.focus();
+    return;
+  }
   if (!event.target.matches('.speed-check input')) return;
   const field = event.target.form.elements.limit_mbps;
   field.disabled = !event.target.checked;
@@ -161,6 +194,16 @@ document.addEventListener('submit', async (event) => {
     } finally { button.disabled = false; }
     return;
   }
+  if (event.target.matches('.port-form')) {
+    const {port, backup_port: backup} = event.target.elements;
+    const bad = [22, 80, 26869, 26870];
+    const invalid = field => !/^[0-9]{1,5}$/.test(field.value) || bad.includes(Number(field.value));
+    if (invalid(port) || (!backup.disabled && (invalid(backup) || Number(backup.value) === Number(port.value)))) {
+      event.preventDefault();
+      document.getElementById('operation-status').textContent = 'Укажите разные целые номера портов, кроме 22, 80, 26869 и 26870.';
+      return;
+    }
+  }
   const message = event.target.dataset.confirm;
   if (message && !window.confirm(message)) { event.preventDefault(); return; }
   const form = event.target;
@@ -186,7 +229,8 @@ document.addEventListener('submit', async (event) => {
       if (!response.ok) continue;
       const result = await response.json();
       if (result.status === 'pending') continue;
-      // Refresh only list/count; keep the document, focus and page URL intact.
+      const changedPorts = form.closest('#port-settings');
+      // Keep other drafts and the page URL intact.
       const target = new URL(location.pathname, location.origin);
       target.searchParams.set('operation', id);
       const updated = await fetch(target.href, {cache: 'no-store', credentials: 'same-origin'});
@@ -196,7 +240,10 @@ document.addEventListener('submit', async (event) => {
       const count = documentUpdate.getElementById('client-count');
       const network = documentUpdate.getElementById('network-settings');
       const policy = documentUpdate.getElementById('torrent-policy');
-      if (form.closest('#torrent-policy') && policy) {
+      const ports = documentUpdate.getElementById('port-settings');
+      if (changedPorts && ports) {
+        document.getElementById('port-settings').replaceWith(ports);
+      } else if (form.closest('#torrent-policy') && policy) {
         document.getElementById('torrent-policy').replaceWith(policy);
       } else if (network && document.getElementById('network-settings')) {
         document.getElementById('network-settings').replaceWith(network);
@@ -212,6 +259,7 @@ document.addEventListener('submit', async (event) => {
       if (result.status === 'success' && form.matches('.add')) form.reset();
       delete form.dataset.pending;
       document.querySelectorAll('button').forEach(button => { button.disabled = false; });
+      if (changedPorts && result.status === 'success') ports.querySelectorAll('[data-check-port]').forEach(checkPort);
       return;
     } catch { /* Wait for the management connection to recover. */ }
   }

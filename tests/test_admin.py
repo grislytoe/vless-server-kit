@@ -148,6 +148,50 @@ class AdminTests(unittest.TestCase):
                 server_config(dict(DEFAULTS, block_torrents=value), self.credentials)
         self.assertFalse(self.calls)
 
+    def test_ports_busy_before_restart_swap_revoke_and_rollback(self):
+        import socket
+        from probe import available_port
+        settings = self.root / 'settings.json'
+        write(settings, dict(DEFAULTS, inbound_ip='127.0.0.1', panel_path='/manage-' + 'a'*32))
+        dispatch = self.manager._dispatch
+        def ports(primary, backup=0):
+            return dispatch(dict(action='vpn_ports', port=primary, backup_port=backup))
+        def row():
+            return dispatch(dict(action='list'))[0]
+        self.manager.verify_ports = lambda s: None
+        original = row()['link']
+        with socket.socket() as busy:
+            busy.bind(('127.0.0.1', 0))
+            busy.listen()
+            self.assertFalse(ports(443, busy.getsockname()[1])['ok'])
+            self.assertFalse(self.calls)
+        backup = available_port()
+        self.assertTrue(ports(443, backup)['ok'])
+        self.assertEqual(row()['link'], original)
+        self.assertIn(f':{backup}?', row()['backup_link'])
+        write(self.root / 'client.txt', original)
+        write(self.root / 'client.json', {})
+        self.assertTrue(ports(backup, 443)['ok'])
+        self.assertEqual(row()['link'], original.replace(':443?', f':{backup}?'))
+        self.assertEqual(json.loads((self.root / 'client.json').read_text())['outbounds'][0]['settings']['vnext'][0]['port'], backup)
+        saved = [settings, self.config, self.root/'client.txt', self.root/'client.json']
+        before = [f.read_bytes() for f in saved]
+        def fail(s):
+            raise OSError('TLS failure')
+        self.manager.verify_ports = fail
+        with self.assertRaises(OSError):
+            ports(443)
+        self.assertEqual(before, [f.read_bytes() for f in saved])
+        self.assertFalse((self.root/'pending.json').exists())
+        self.manager.verify_ports = lambda s: None
+        self.assertTrue(ports(443)['ok'])
+        self.assertNotIn('backup_link', row())
+        self.assertEqual(row()['link'], original)
+        dispatch(dict(action='deactivate', id=self.credentials['uuid']))
+        ports(443, backup)
+        self.assertNotIn('backup_link', row())
+        self.assertFalse((self.root/'client.txt').exists())
+
     def test_torrents_restart_failure_and_boot_recovery(self):
         before = json.loads(self.config.read_text())
         previous = self.manager.initialize()

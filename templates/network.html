@@ -2,6 +2,26 @@
 <header><div><p class="eyebrow">Настройки сервера</p><h1>Сеть</h1></div></header>
 <p id="operation-status" role="status" data-panel="{{ url_for('index') }}"{% if info.job and info.job.status == 'pending' %} data-network-job="{{ info.job.id }}"{% endif %}>{% if operation %}{{ operation.message }}{% elif info.job %}{{ info.job.message }}{% endif %}</p>
 {% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
+<section id="port-settings">
+<h2>Порты VPN</h2>
+<p class="small port-state"><strong>Основной · TCP {{ info.port or 443 }}</strong> <span>Резервный · {{ 'TCP ' ~ info.backup_port if info.backup_port else 'выключен' }}</span></p>
+<form class="port-form" method="post" action="{{ url_for('vpn_ports') }}" data-confirm="Проверить и применить порты VPN? Xray может кратко переподключить все устройства. Для изменённых портов заново импортируйте ссылки в HAPP. Панель останется на HTTPS 443.">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Основной TCP-порт<input name="port" type="number" min="1" max="65535" inputmode="numeric" value="{{ info.port or 443 }}" required></label>
+<div><label class="speed-check"><input type="checkbox" name="backup_enabled"{% if info.backup_port %} checked{% endif %}>Резервный TCP-порт</label>
+<input aria-label="Номер резервного порта" name="backup_port" type="number" min="1" max="65535" inputmode="numeric" value="{{ info.backup_port or 62443 }}" required{% if not info.backup_port %} disabled{% endif %}></div>
+<button>Проверить и применить</button>
+</form>
+<p class="small muted">Сначала разрешите входящий TCP на новых портах в сетевом экране VPS и у хостера. Номера должны отличаться. Исключены 22, 80, 26869 и 26870. Для сайта и панели всегда оставляйте 443 открытым.</p>
+<p class="small muted">Оба профиля используют один ключ, общую статистику и лимит скорости. После смены порта импортируйте новую ссылку или QR из раздела <a href="{{ url_for('index') }}">«Ключи»</a>. Переключение в HAPP ручное.</p>
+<div class="port-probes">
+{% for port in [info.port or 443, info.backup_port] if port %}
+<div><button type="button" class="secondary" data-check-port="{{ port }}">Проверить TCP {{ port }}</button>
+<span class="small muted" role="status">Проверка HTTPS из этого браузера</span></div>
+{% endfor %}
+</div>
+<p class="small muted">Проверяйте без VPN. Доступность HTTPS не подтверждает работу туннеля в HAPP.</p>
+</section>
 <section id="torrent-policy">
 {% set warning = 'Фильтр не гарантирует блокировку всего торрент-трафика.' %}
 <form class="torrent-form" method="post" action="{{ url_for('torrent_policy') }}" data-confirm="{% if info.block_torrents %}Выключить блокировку торрентов?{% else %}Включить блокировку торрентов? {{ warning }}{% endif %} Все устройства могут кратко переподключиться.">

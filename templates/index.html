@@ -38,8 +38,18 @@
 <p class="muted small">{% if client.block_torrents %}{{ 'Исключение активно.' if client.allow_torrents else 'Распознанные торренты блокируются.' }}{% else %}В разделе <a href="{{ url_for('network_page') }}">«Сеть»</a> блокировка выключена. {{ 'Исключение сохранено.' if client.allow_torrents else 'Исключение можно задать заранее.' }}{% endif %}</p>
 <p role="status" class="small"></p>
 </form>
-<label>Ссылка для HAPP<input class="link" readonly id="key-{{ client.id }}" value="{{ client.link }}"></label>
+<label>Ссылка для HAPP · TCP {{ client.port or 443 }}<input class="link" readonly id="key-{{ client.id }}" value="{{ client.link }}"></label>
 <div class="actions"><button class="secondary" type="button" data-copy="key-{{ client.id }}">Копировать ссылку</button></div>
+{% endif %}
+{% if client.active and client.backup_link %}
+<details class="backup-profile">
+<summary>Резервный профиль HAPP · TCP {{ client.backup_port }}</summary>
+<label>Резервная ссылка для HAPP<input class="link" readonly id="backup-{{ client.id }}" value="{{ client.backup_link }}"></label>
+<div class="actions"><button class="secondary" type="button" data-copy="backup-{{ client.id }}">Копировать резервную ссылку</button>
+<a class="button secondary" href="{{ url_for('qr', key_id=client.id, profile='backup') }}">Скачать резервный QR</a></div>
+<img class="qr-preview" src="{{ url_for('qr', key_id=client.id, preview='1', profile='backup') }}" alt="Резервный QR {{ client.name }}" loading="lazy">
+<p class="small muted">Добавьте как отдельный профиль. При необходимости переключайтесь вручную. Отзыв ключа отключит оба профиля.</p>
+</details>
 {% endif %}
 <div class="actions key-controls">{% if client.active %}<form method="post" action="{{ url_for('update', key_id=client.id, action='deactivate') }}" data-confirm="Отключить этот ключ? Подключённые устройства потеряют доступ."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Деактивировать</button></form>{% endif %}
 <form method="post" action="{{ url_for('update', key_id=client.id, action='delete') }}" data-confirm="Удалить ключ навсегда? Доступ будет отозван, статистика ключа удалена."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Удалить</button></form></div>

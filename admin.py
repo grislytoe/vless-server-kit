@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Root-only state manager. RPC is local, peer-UID checked and has a fixed vocabulary."""
 import argparse
+import base64
 import copy
 import json
 import os
 import secrets
 from pathlib import Path
 import socket
+import ssl
 import struct
 import subprocess
 import tempfile
@@ -20,7 +22,7 @@ if os.name == 'posix':
     import grp
     import pwd
 
-from config import client_url, server_config, speed_limit, validate, validate_credentials, write
+from config import client_config, client_url, server_config, speed_limit, validate, validate_credentials, write
 from panel_setup import password_hash, verify_password, write_auth
 from traffic_stats import TrafficStore, query_snapshot
 from torrent_events import BlockEvents, listen
@@ -95,11 +97,27 @@ class Manager:
         self.runner(['systemctl', 'restart', 'xray'], check=True, capture_output=True, timeout=30)
         self.runner(['systemctl', 'is-active', '--quiet', 'xray'], check=True, timeout=10)
 
-    def apply(self, clients, *, block_torrents=None):
+    @staticmethod
+    def verify_ports(settings):
+        # Check both actual REALITY fallbacks, including SNI and the certificate.
+        context = ssl.create_default_context()
+        context.load_verify_locations(cafile=f"/etc/letsencrypt/live/{settings['domain']}/fullchain.pem")
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.set_alpn_protocols(['h2'])
+        for port in dict.fromkeys((443, settings['port'], settings.get('backup_port'))):
+            if port:
+                with socket.create_connection((settings['inbound_ip'], port), timeout=4) as raw:
+                    with context.wrap_socket(raw, server_hostname=settings['domain']) as tls:
+                        if tls.selected_alpn_protocol() != 'h2':
+                            raise RuntimeError('HTTPS fallback failed.')
+
+    def apply(self, clients, *, block_torrents=None, ports=None):
         """A durable journal recovers crashes between config and state replacement."""
         validate_clients(clients)
         previous = validate(load(self.state / 'settings.json'))
         settings = previous if block_torrents is None else validate(dict(previous, block_torrents=block_torrents))
+        if ports is not None:
+            settings = validate(dict(settings, port=ports[0], backup_port=ports[1]))
         credentials = validate_credentials(load(self.state / 'credentials.json'))
         new_config = server_config(settings, credentials, clients)
         with tempfile.TemporaryDirectory(prefix='apply-', dir=self.state) as tmp:
@@ -111,12 +129,30 @@ class Manager:
         journal = dict(config=load(self.config), clients=self.initialize())
         if settings != previous:
             journal['settings'] = previous
+        exports = {}
+        if settings['port'] != previous['port'] and any(
+                v['id'] == credentials['uuid'] and v['active'] for v in clients):
+            link = client_url(settings, credentials) + '\n'
+            for name in ('client.txt', 'client.json', 'client-qr.png'):
+                target = self.state / name
+                if not target.is_file():
+                    continue
+                journal.setdefault('exports', {})[name] = base64.b64encode(target.read_bytes()).decode()
+                if name == 'client-qr.png':
+                    exports[name] = self.runner(['/usr/bin/qrencode', '-o', '-', '-s', '8'],
+                        input=link.encode(), capture_output=True, check=True, timeout=10).stdout
+                else:
+                    exports[name] = link if name == 'client.txt' else client_config(settings, credentials)
         write(transaction, journal)
         try:
             self.collect_stats()
             self._install_config(new_config)
             # Restart deliberately closes existing streams, so revocation is immediate.
             self.restart_xray()
+            if ports is not None:
+                self.verify_ports(settings)
+            for name, value in exports.items():
+                write(self.state / name, value)
             if settings != previous:
                 write(self.state / 'settings.json', settings)
             else:
@@ -139,6 +175,9 @@ class Manager:
             write(self.state / 'clients.json', validate_clients(old['clients']))
             if 'settings' in old:
                 write(self.state / 'settings.json', validate(old['settings']))
+            for name in ('client.txt', 'client.json', 'client-qr.png'):
+                if name in old.get('exports', {}):
+                    write(self.state / name, base64.b64decode(old['exports'][name], validate=True))
             if restart:
                 self.restart_xray()
             remove_journal(transaction)
@@ -148,6 +187,8 @@ class Manager:
             if request.get('action') == 'outbound_info':
                 settings = validate(load(self.state / 'settings.json'))
                 result = {k: settings[k] for k in ('inbound_ip', 'outbound_ip')}
+                result['port'] = settings['port']
+                result['backup_port'] = settings.get('backup_port', 0)
                 result['block_torrents'] = settings.get('block_torrents', False)
                 job = self.state / 'outbound-job.json'
                 result['job'] = load(job) if job.exists() else None
@@ -225,9 +266,42 @@ class Manager:
         action = request.get('action')
         if action == 'list':
             s, c = load(self.state / 'settings.json'), load(self.state / 'credentials.json')
-            return [dict(v, block_torrents=s.get('block_torrents', False),
-                         link=client_url(s, dict(c, uuid=v['id']), v['name']) if v['active'] else '')
-                    for v in clients]
+            rows = []
+            for v in clients:
+                identity = dict(c, uuid=v['id'])
+                row = dict(v, port=s['port'], block_torrents=s.get('block_torrents', False),
+                           link=client_url(s, identity, v['name']) if v['active'] else '')
+                if v['active'] and s.get('backup_port'):
+                    row.update(backup_port=s['backup_port'],
+                               backup_link=client_url(s, identity, v['name'], backup=True))
+                rows.append(row)
+            return rows
+        if action == 'vpn_ports':
+            primary, backup = request['port'], request['backup_port']
+            current = validate(load(self.state / 'settings.json'))
+            validate(dict(current, port=primary, backup_port=backup))
+            previous = (current['port'], current.get('backup_port', 0))
+            if (primary, backup) == previous:
+                self.verify_ports(current)
+                return dict(ok=True)
+            for port in {primary, backup} - {0, 443, *previous}:
+                # The manager intentionally has no capability to bind privileged ports.
+                try:
+                    if port < 1024:
+                        result = self.runner(['/usr/bin/ss', '-H', '-ltn', f'sport = :{port}'],
+                                             capture_output=True, check=True, timeout=4)
+                        if result.stdout:
+                            return dict(ok=False, error='port_unavailable', port=port)
+                    else:
+                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+                            if os.name == 'posix':
+                                check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                            check.bind((current['inbound_ip'], port))
+                            check.listen(1)
+                except OSError:
+                    return dict(ok=False, error='port_unavailable', port=port)
+            self.apply(clients, ports=(primary, backup))
+            return dict(ok=True)
         if action in ('torrent_policy', 'torrent_exception'):
             enabled = request.get('enabled')
             if type(enabled) is not bool:

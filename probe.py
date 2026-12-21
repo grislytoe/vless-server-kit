@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Short-lived loopback SOCKS client; checks the actual tunnel's exit address."""
 import argparse
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
@@ -76,11 +77,70 @@ def udp_probe(port, resolvers=('1.1.1.1', '8.8.8.8'), dns_port=53):
     raise RuntimeError('UDP through tunnel failed with both DNS resolvers.')
 
 
+EXIT_URLS = ('https://api.ipify.org', 'https://checkip.amazonaws.com')
+
+# Immutable upstream archives used only as byte streams, never extracted.
+DOWNLOADS = (
+    ('https://ftp.gnu.org/gnu/bash/bash-5.2.tar.gz', 10950833,
+     'a139c166df7ff4471c5e0733051642ee5556c1cc8a4a78f145583c5c81ab32fb'),
+    ('https://cdn.kernel.org/pub/linux/utils/util-linux/v2.40/util-linux-2.40.2.tar.xz', 8854820,
+     'd78b37a66f5922d70edf3bdfb01a6b33d34ed3c3cafd6628203b2a2b67c8e8b3'),
+)
+
+
+def fetch_archive(source, route, timeout=150):
+    url, size, expected = source
+    # -q must be first: never let .curlrc override the proxy or output file.
+    cmd = ['curl', '-q', '-4fs', '--proto', '=https', '--connect-timeout', '10',
+           '--max-time', str(timeout), '--max-filesize', str(size), *route, url]
+    digest, count = hashlib.sha256(), 0
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        while True:
+            chunk = process.stdout.read(65536)
+            if not chunk:
+                break
+            count += len(chunk)
+            # Older curl versions cannot bound a response without Content-Length.
+            if count > size:
+                process.kill()
+                return False, f'oversized response (expected {size} bytes)'
+            digest.update(chunk)
+        code = process.wait()
+    if code or count != size:
+        return False, f'curl exit {code}, {count}/{size} bytes'
+    if digest.hexdigest() != expected:
+        return False, f'SHA256 mismatch after {count} bytes'
+    return True, f'{count} bytes, SHA256 verified'
+
+
+def large_download(socks_port, outbound_ip, vpn_port):
+    sources = DOWNLOADS
+    proxy = ['--noproxy', '', '--proxy', f'socks5h://127.0.0.1:{socks_port}']
+    for source in sources:
+        print(f'TCP {vpn_port}: testing HTTPS download via VPN from {source[0]} ...', flush=True)
+        passed, detail = fetch_archive(source, proxy)
+        print(f'TCP {vpn_port}: {detail}', flush=True)
+        if passed:
+            return
+    # A direct success explains the failure but never counts as a VPN success.
+    direct = ['--noproxy', '*', '--interface', outbound_ip]
+    for source in sources:
+        passed, detail = fetch_archive(source, direct, timeout=45)
+        print(f'Direct IPv4 check for {source[0]}: {detail}', flush=True)
+        if passed:
+            raise RuntimeError(f'TCP {vpn_port}: large HTTPS downloads failed via VPN; '
+                               'a direct download from the configured outbound IP succeeded.')
+    raise RuntimeError(f'TCP {vpn_port}: large HTTPS download unverified. Both sources failed '
+                       'via VPN and directly. Check DNS, outbound connectivity and source availability.')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--xray", required=True)
     parser.add_argument("--settings", required=True)
     parser.add_argument("--credentials", required=True)
+    parser.add_argument('--large-download', action='store_true',
+                        help='Require a complete HTTPS file and verify its size and SHA256 on each VPN port.')
     args = parser.parse_args()
     s = json.loads(Path(args.settings).read_text())
     c = json.loads(Path(args.credentials).read_text())
@@ -88,21 +148,29 @@ def main():
     if clients_path.exists():
         active = [v for v in json.loads(clients_path.read_text()) if v['active']]
         if not active:
-            print('No active keys: tunnel/UDP probe skipped; create a key and run probe.py again.')
+            print('No active keys: tunnel, download and UDP checks skipped; create a key and run probe.py again.')
             return
-        c['uuid'] = active[0]['id']
+        # Prefer an unlimited key so installer checks do not compete with a slow client.
+        selected = next((v for v in active if not v.get('limit_mbps')), active[0])
+        c['uuid'] = selected['id']
+    probe_port(args, s, c, False)
+    if s.get('backup_port'):
+        probe_port(args, s, c, True)
+
+
+def probe_port(args, s, c, backup):
     port = available_port()
     with tempfile.TemporaryDirectory(prefix="vless-probe-") as work:
         config = Path(work) / "client.json"
         logpath = Path(work) / "client.log"
-        write(config, client_config(s, c, socks_port=port, address=s["inbound_ip"]))
+        write(config, client_config(s, c, socks_port=port, address=s["inbound_ip"], backup=backup))
         with logpath.open("w+") as log:
             process = subprocess.Popen([args.xray, "run", "-config", str(config)], stdout=log, stderr=log)
             try:
                 wait_port(port, process)
                 errors = []
-                for url in ("https://api.ipify.org", "https://checkip.amazonaws.com"):
-                    result = subprocess.run(["curl", "--noproxy", "", "--proxy", f"socks5h://127.0.0.1:{port}",
+                for url in EXIT_URLS:
+                    result = subprocess.run(["curl", "-q", "--noproxy", "", "--proxy", f"socks5h://127.0.0.1:{port}",
                         "-4fsS", "--connect-timeout", "10", "--max-time", "25", url],
                         capture_output=True, text=True)
                     if result.returncode:
@@ -115,8 +183,10 @@ def main():
                         continue
                     if actual != s["outbound_ip"]:
                         raise RuntimeError(f"Tunnel exit {actual} differs from {s['outbound_ip']}.")
-                    print(f"VLESS/XHTTP/REALITY probe passed; outgoing IP: {actual}")
+                    print(f"VLESS/XHTTP/REALITY probe passed on TCP {s['backup_port'] if backup else s['port']}; outgoing IP: {actual}")
                     udp_probe(port)
+                    if args.large_download:
+                        large_download(port, s['outbound_ip'], s['backup_port'] if backup else s['port'])
                     return
                 raise RuntimeError("Tunnel probe failed: " + "; ".join(errors))
             finally:

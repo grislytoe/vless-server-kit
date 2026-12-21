@@ -15,6 +15,7 @@ import uuid
 
 from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
+from config import validate_ports
 from panel_setup import verify_password
 from security_state import SecurityState
 
@@ -24,8 +25,8 @@ def rpc(message):
         conn.settimeout(65)
         conn.connect('/run/vless-admin/control.sock')
         conn.sendall(json.dumps(message).encode() + b'\n')
-        raw = conn.makefile('rb').readline(2_000_001)
-    if len(raw) > 2_000_000:
+        raw = conn.makefile('rb').readline(3_000_001)
+    if len(raw) > 3_000_000:
         raise RuntimeError('Response too large.')
     result = json.loads(raw)
     if 'error' in result:
@@ -108,6 +109,10 @@ def create_app(auth=None, transport=rpc):
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
             "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if request.endpoint == 'network_page' and session.get('authenticated'):
+            # The operator can change ports without reloading this page.
+            host = auth['domain'].split(':')[0]
+            response.headers['Content-Security-Policy'] += f"; connect-src 'self' https://{host}:*"
         return response
 
     def login_required(function):
@@ -217,6 +222,25 @@ def create_app(auth=None, transport=rpc):
             abort(400)
         return mutate(dict(action=action, enabled=flags[0] == 'on', **fields))
 
+    @app.post(prefix + '/network/ports')
+    @login_required
+    def vpn_ports():
+        def number(field):
+            values = request.form.getlist(field)
+            if (len(values) != 1 or not 1 <= len(values[0]) <= 5 or
+                    not values[0].isascii() or not values[0].isdigit() or int(values[0]) == 0):
+                abort(400)
+            return int(values[0])
+        flags = request.form.getlist('backup_enabled')
+        if flags not in ([], ['on']) or (not flags and 'backup_port' in request.form):
+            abort(400)
+        primary, backup = number('port'), number('backup_port') if flags else 0
+        try:
+            validate_ports(primary, backup)
+        except ValueError:
+            abort(400)
+        return mutate(dict(action='vpn_ports', port=primary, backup_port=backup))
+
     @app.post(prefix + '/network/torrents')
     @login_required
     def torrent_policy():
@@ -315,8 +339,15 @@ def create_app(auth=None, transport=rpc):
                     operations[identifier]['network'] = True
                     message['id'] = identifier
         try:
-            transport(message)
-            if message['action'] == 'add':
+            result = transport(message)
+            status = 'pending' if message['action'] == 'outbound_start' else 'success'
+            if message['action'] == 'vpn_ports':
+                if not result.get('ok'):
+                    status = 'error'
+                    notice = f"Порт {result['port']} занят или недоступен на сервере. Настройки не изменены."
+                else:
+                    notice = 'Порты проверены на сервере. Обновите в HAPP профили, для которых изменился порт.'
+            elif message['action'] == 'add':
                 notice = f'Ключ «{message["name"]}» создан. Ссылка и QR доступны в списке ниже.'
             elif message['action'] == 'torrent_policy':
                 notice = 'Блокировка торрентов включена.' if message['enabled'] else 'Блокировка торрентов выключена.'
@@ -329,16 +360,17 @@ def create_app(auth=None, transport=rpc):
                 notice = 'Проверяем новый адрес. VPN может кратко переподключиться…'
             else:
                 notice = 'Изменения применены. VPN-соединения могут переподключиться.'
-            status = 'pending' if message['action'] == 'outbound_start' else 'success'
         except (OSError, RuntimeError):
-            notice = 'Не удалось подтвердить применение. Проверьте список ключей и журнал vless-admin перед повтором.'
+            notice = ('Не удалось подтвердить изменение порта. Проверьте действующий порт и журнал vless-admin.'
+                      if message['action'] == 'vpn_ports' else
+                      'Не удалось подтвердить применение. Проверьте список ключей и журнал vless-admin перед повтором.')
             status = 'error'
         if identifier:
             with operation_lock:
                 operations[identifier].update(status=status, message=notice)
             return jsonify(status=status)
         flash(notice)
-        return redirect(url_for('network_page' if message['action'] == 'torrent_policy' else 'index'), code=303)
+        return redirect(url_for('network_page' if message['action'] in ('torrent_policy', 'vpn_ports') else 'index'), code=303)
 
     @app.post(prefix + '/key/<uuid:key_id>/<action>')
     @login_required
@@ -373,11 +405,14 @@ def create_app(auth=None, transport=rpc):
         preview = request.args.get('preview') == '1'
         code = qrcode.QRCode(box_size=2 if preview else 8, border=4,
                              error_correction=qrcode.constants.ERROR_CORRECT_M)
-        code.add_data(client['link'])
+        profile = request.args.get('profile', 'primary')
+        if profile not in ('primary', 'backup') or (profile == 'backup' and not client.get('backup_link')):
+            abort(404)
+        code.add_data(client['backup_link'] if profile == 'backup' else client['link'])
         code.make(fit=True)
         code.make_image(fill_color='black', back_color='white').save(output, format='PNG')
         output.seek(0)
         return send_file(output, mimetype='image/png', as_attachment=not preview,
-                         download_name=f'happ-{key_id}.png', max_age=0)
+                         download_name=f'happ-{key_id}{"-backup" if profile == "backup" else ""}.png', max_age=0)
 
     return app

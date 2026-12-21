@@ -15,6 +15,7 @@ DOMAIN=""
 INBOUND=""
 OUTBOUND=""
 PORT=443
+BACKUP_PORT=0
 FALLBACK=26869
 XRAY_VERSION=26.11.9
 ACTION=check
@@ -71,6 +72,8 @@ s = json.load(open(sys.argv[1]))
 if [s['domain'], s['inbound_ip'], s['outbound_ip']] != sys.argv[2:]:
     raise SystemExit('Saved settings differ. An explicit migration is required.')
 PY
+    PORT=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["port"]))' "$STATE/settings.json")
+    BACKUP_PORT=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("backup_port", 0)))' "$STATE/settings.json")
     MANAGED=true
 else
     for account in xray vless-panel; do
@@ -89,7 +92,8 @@ else
 fi
 printf 'Preflight passed. Incoming: %s:%s; outgoing source: %s; fallback: loopback:%s\n' "$INBOUND" "$PORT" "$OUTBOUND" "$FALLBACK"
 if command -v ufw >/dev/null; then ufw status || true; fi
-printf 'Required external access: TCP 80 (HTTP-01), TCP 443 (VPN); keep your current SSH port.\n'
+printf 'Required TCP access: 80 (HTTP-01), 443 (HTTPS), %s (VPN). Keep your SSH port open.\n' "$PORT"
+if [[ "$BACKUP_PORT" != 0 ]]; then printf 'Backup VPN port: TCP %s\n' "$BACKUP_PORT"; fi
 printf 'No MTU, firewall, TCP buffers or global queue changes by default.\n'
 ss -ltnp "( sport = :80 or sport = :443 or sport = :26869 )"
 tc qdisc show || true
@@ -114,10 +118,10 @@ if [[ -f "$STATE/pending.json" || -f "$STATE/pending-outbound.json" ]]; then pyt
 printf 'ready\n' > /run/vless-optimized-lock/outbound-recovered
 # Network identity may have changed while preflight ran outside the lock.
 if [[ "$MANAGED" == true ]]; then
-    python3 - "$STATE/settings.json" "$DOMAIN" "$INBOUND" "$OUTBOUND" <<'PY'
+    python3 - "$STATE/settings.json" "$DOMAIN" "$INBOUND" "$OUTBOUND" "$PORT" "$BACKUP_PORT" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
-if [s['domain'], s['inbound_ip'], s['outbound_ip']] != sys.argv[2:]:
+if [s['domain'], s['inbound_ip'], s['outbound_ip'], str(s['port']), str(s.get('backup_port', 0))] != sys.argv[2:]:
     raise SystemExit('Network settings changed during preflight; retry the command.')
 PY
 fi
@@ -343,9 +347,13 @@ systemctl reset-failed xray
 systemctl restart xray
 sleep 2
 systemctl is-active --quiet xray || die 'Xray is not active; inspect journalctl -u xray.'
-[[ -n "$(ss -ltnH "src $INBOUND sport = :$PORT")" ]] || die 'Public listener not found.'
+for port in 443 "$PORT" "$BACKUP_PORT"; do
+    if [[ "$port" != 0 ]]; then
+        [[ -n "$(ss -ltnH "src $INBOUND sport = :$port")" ]] || die "TCP listener $port not found."
+    fi
+done
 # Exercise a real VLESS/XHTTP/REALITY connection via an ephemeral local client.
-python3 "$BASE/probe.py" --xray "$BIN" --settings "$STATE/settings.json" \
+python3 "$BASE/probe.py" --large-download --xray "$BIN" --settings "$STATE/settings.json" \
     --credentials "$STATE/credentials.json"
 # Do not recreate a revoked initial export during an upgrade.
 if python3 - "$STATE" <<'PY'

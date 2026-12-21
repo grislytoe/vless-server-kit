@@ -23,6 +23,9 @@ class PanelFeatureTests(unittest.TestCase):
             action = message['action']
             if action == 'list':
                 return []
+            if action == 'vpn_ports':
+                self.data.update(port=message['port'], backup_port=message['backup_port'])
+                return dict(ok=True)
             if action == 'torrent_policy':
                 self.data['block_torrents'] = message['enabled']
                 return dict(ok=True)
@@ -38,6 +41,7 @@ class PanelFeatureTests(unittest.TestCase):
                 return dict(html=self.data['html'])
             if action == 'outbound_info':
                 return dict(inbound_ip='9.9.9.9', outbound_ip=self.data['outbound'], job=self.data['job'],
+                            port=self.data.get('port', 443), backup_port=self.data.get('backup_port', 0),
                             block_torrents=self.data.get('block_torrents', False))
             if action == 'outbound_start':
                 self.data['job'] = dict(id=message['id'], status='pending', message='Checking')
@@ -77,6 +81,27 @@ class PanelFeatureTests(unittest.TestCase):
             self.assertIn('role="switch"', result.get_data(as_text=True))
             self.assertNotIn('>Оформление</a>', result.get_data(as_text=True))
 
+    def test_port_form_protected_validated_and_applied_once(self):
+        path = '/network/ports'
+        self.login()
+        self.assertEqual(self.get(path).status_code, 405)
+        self.assertEqual(self.client.post(self.prefix + path, base_url=self.origin, data={'port': 443}).status_code, 403)
+        self.assertEqual(self.post(path, dict(port=443), headers={'Origin': 'https://other.invalid'}).status_code, 403)
+        for data in ({}, dict(port=[443, 445]), dict(port=80), dict(port=0), dict(port='65536'),
+                     dict(port=443, backup_port=50000), dict(port=443, backup_enabled='on'),
+                     dict(port=443, backup_enabled='on', backup_port=443), dict(port='2e4'),
+                     dict(port=443, backup_enabled='on', backup_port=0)):
+            self.assertEqual(self.post(path, data).status_code, 400)
+        for values in [dict(port=48000, backup_enabled='on', backup_port=443), dict(port=443)]:
+            data = dict(values, operation_id=str(uuid.uuid4()))
+            self.assertEqual(self.post(path, data).json['status'], 'success')
+            self.assertEqual(self.post(path, data).status_code, 409)
+            self.assertEqual(self.calls[-1], dict(action='vpn_ports', port=values['port'],
+                                                backup_port=values.get('backup_port', 0)))
+            html = self.get('/network').get_data(as_text=True)
+            self.assertIn(f'Основной · TCP {values["port"]}', html)
+            self.assertEqual(html.count('data-check-port='), 2 if 'backup_port' in values else 1)
+
     def test_torrent_warning_in_confirmation_and_enabled_state(self):
         self.login()
         warning = 'Фильтр не гарантирует блокировку всего торрент-трафика.'
@@ -84,7 +109,7 @@ class PanelFeatureTests(unittest.TestCase):
             if self.data.get('block_torrents', False) != enabled:
                 self.assertEqual(self.post('/network/torrents', dict(enabled='on' if enabled else 'off')).status_code, 303)
             html = self.get('/network').get_data(as_text=True)
-            confirmation = html.split('data-confirm="', 1)[1].split('"', 1)[0]
+            confirmation = html.split('id="torrent-policy"', 1)[1].split('data-confirm="', 1)[1].split('"', 1)[0]
             description = html.split('id="torrent-description"', 1)[1].split('</p>', 1)[0]
             self.assertIn('aria-describedby="torrent-description"', html)
             self.assertEqual(warning in confirmation, not enabled)

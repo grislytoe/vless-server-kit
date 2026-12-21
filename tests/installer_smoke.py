@@ -7,6 +7,8 @@ not a test of public DNS/certificate issuance or a deployment on a user's VPS.
 from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import ssl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -27,6 +29,7 @@ sys.path.insert(0, str(BASE))
 from config import client_config, client_url, nginx_config, server_config, validate, write
 from panel import rpc
 from panel_setup import password_hash, write_auth
+import probe
 from probe import available_port, udp_probe, wait_port
 from traffic_stats import TrafficStore
 from update_guard import capture, verify
@@ -55,10 +58,12 @@ def guarded():
 class HTTPHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         value = self.client_address[0].encode() if self.path == '/ip' else PAYLOAD
+        if self.path in ('/large', '/cut'):
+            value = PAYLOAD * 12
         self.send_response(200)
         self.send_header('Content-Length', str(len(value)))
         self.end_headers()
-        self.wfile.write(value)
+        self.wfile.write(value[:16384] if self.path == '/cut' else value)
 
     def log_message(self, *args):
         pass
@@ -72,7 +77,7 @@ class DNSHandler(socketserver.BaseRequestHandler):
         sock.sendto(response, self.client_address)
 
 
-def fixture_probe(check_blocks=False):
+def fixture_probe(check_blocks=False, backup=False):
     settings = guarded()
     credentials = json.loads((STATE / 'credentials.json').read_text())
     clients = json.loads((STATE / 'clients.json').read_text())
@@ -80,7 +85,7 @@ def fixture_probe(check_blocks=False):
     port = available_port()
     with tempfile.TemporaryDirectory(prefix='installer-probe-') as tmp:
         config = Path(tmp) / 'client.json'
-        write(config, client_config(settings, credentials, socks_port=port, address=settings['inbound_ip']))
+        write(config, client_config(settings, credentials, socks_port=port, address=settings['inbound_ip'], backup=backup))
         with (Path(tmp) / 'log').open('w+') as log:
             process = subprocess.Popen(['/usr/local/bin/xray', 'run', '-config', str(config)], stdout=log, stderr=log)
             try:
@@ -130,7 +135,7 @@ def fixture_probe(check_blocks=False):
 def permit_lab(path):
     config = json.loads(path.read_text())
     config['outbounds'][0]['settings'] = dict(finalRules=[dict(action='allow', ip=['127.0.0.1'], port=int(p))
-        for p in (os.environ['CI_HTTP_PORT'], os.environ['CI_DNS_PORT'])])
+        for p in (os.environ['CI_HTTP_PORT'], os.environ['CI_DNS_PORT'], os.environ['CI_HTTPS_PORT'])])
     write(path, config)
 
 
@@ -142,7 +147,17 @@ def helper(mode, arguments):
     elif mode == 'rendered':
         permit_lab(Path(arguments[arguments.index('--output') + 1]) / 'config.json')
     elif mode == 'probe':
-        fixture_probe()
+        assert '--large-download' in arguments
+        # Keep the real probe, including curl, SHA256 and per-port Xray clients.
+        # Only replace public destinations with the private test fixture.
+        os.environ['CURL_CA_BUNDLE'] = str(CERT / 'fullchain.pem')
+        origin = 'https://127.0.0.1:' + os.environ['CI_HTTPS_PORT']
+        probe.EXIT_URLS = (origin + '/ip',)
+        path = '/cut' if os.environ.get('CI_FAIL_DOWNLOAD') == '1' else '/large'
+        probe.DOWNLOADS = ((origin + path, len(PAYLOAD) * 12, hashlib.sha256(PAYLOAD * 12).hexdigest()),)
+        probe.udp_probe = lambda port: udp_probe(port, resolvers=('127.0.0.1',), dns_port=int(os.environ['CI_DNS_PORT']))
+        sys.argv = arguments
+        probe.main()
 
 
 def totals():
@@ -216,7 +231,7 @@ def main():
     CERT.mkdir(parents=True, mode=0o755, exist_ok=True)
     run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
         '-keyout', str(CERT / 'privkey.pem'), '-out', str(CERT / 'fullchain.pem'),
-        '-subj', '/CN=vpn.example.test', '-addext', 'subjectAltName=DNS:vpn.example.test')
+        '-subj', '/CN=vpn.example.test', '-addext', 'subjectAltName=DNS:vpn.example.test,IP:127.0.0.1')
     os.chmod(CERT / 'privkey.pem', 0o600)
     Path('/etc/nginx/conf.d/vless-smoke.conf').unlink(missing_ok=True)
     Path('/etc/nginx/sites-enabled/default').unlink(missing_ok=True)
@@ -224,7 +239,12 @@ def main():
     with ExitStack() as stack:
         http = ThreadingHTTPServer(('127.0.0.1', 0), HTTPHandler)
         dns = socketserver.ThreadingUDPServer(('127.0.0.1', 0), DNSHandler)
-        for server in (http, dns):
+        https = ThreadingHTTPServer(('127.0.0.1', 0), HTTPHandler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(CERT / 'fullchain.pem', CERT / 'privkey.pem')
+        https.socket = ctx.wrap_socket(https.socket, server_side=True)
+        os.environ['CI_HTTPS_PORT'] = str(https.server_address[1])
+        for server in (http, dns, https):
             stack.callback(server.server_close)
             stack.callback(server.shutdown)
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -239,7 +259,30 @@ def main():
         run('nginx', '-t')
         run('systemctl', 'restart', 'nginx', 'xray', 'vless-admin', 'vless-panel')
         ready()
-        fixture_probe(check_blocks=True)
+        # Real port switch including the TLS health check and fixed panel origin.
+        primary, backup = available_port(), available_port()
+        assert rpc(dict(action='vpn_ports', port=443, backup_port=backup))['ok']
+        assert rpc(dict(action='vpn_ports', port=primary, backup_port=backup))['ok']
+        settings = guarded()
+        assert settings['port'] == primary and settings['backup_port'] == backup
+        link = client_url(settings, dict(credentials, uuid=active['id']), active['name'])
+        assert rpc(dict(action='list'))[-2]['link'] == link
+        assert rpc(dict(action='list'))[-2]['backup_link'] == client_url(
+            settings, dict(credentials, uuid=active['id']), active['name'], backup=True)
+        for port in (primary, backup):
+            status = run('curl', '--noproxy', '*', '--resolve', f'vpn.example.test:{port}:127.0.0.1',
+                '--cacert', str(CERT / 'fullchain.pem'), '-sS', '--max-time', '8', '-o', '/dev/null', '-w', '%{http_code}',
+                f"https://vpn.example.test:{port}" + settings['panel_path'] + '/login').stdout
+            assert status == '404', status
+        assert json.loads(config.read_text())['inbounds'][-1]['settings']['clients'] == []
+        # The manager correctly discarded the test-only loopback allowances.
+        permit_lab(config)
+        os.chown(config, 0, grp.getgrnam('xray').gr_gid)
+        os.chmod(config, 0o640)
+        run('systemctl', 'restart', 'xray')
+        fixture_probe()
+        fixture_probe(check_blocks=True, backup=True)
+        print('PASS: changed primary, added backup, panel restricted to 443, both tunnels and UDP.')
         counters = rpc(dict(action='statistics'))[active['id']]['torrent']
         assert counters['total'] == counters['day'] == 2 and counters['last']
         print('PASS: real Xray block notifications received over restricted Unix socket.')
@@ -269,18 +312,25 @@ curl() {
 export -f apt-get certbot python3 curl
 source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
 '''
-        for fail in (False, False, True):
+        for failure in ('', '', 'download', 'panel'):
+            fail = bool(failure)
             ready()
             rpc(dict(action='collect_stats'))
             baseline = totals()
             config_before = config.read_bytes()
             env = dict(os.environ, CI_HELPER=str(Path(__file__).resolve()), CI_BUNDLE=str(BASE),
-                CI_FAIL_PANEL='1' if fail else '0', SSL_CERT_FILE=str(CERT / 'fullchain.pem'),
+                CI_FAIL_DOWNLOAD='1' if failure == 'download' else '0',
+                CI_FAIL_PANEL='1' if failure == 'panel' else '0', SSL_CERT_FILE=str(CERT / 'fullchain.pem'),
                 NO_PROXY='127.0.0.1,vpn.example.test', DEBIAN_FRONTEND='noninteractive')
             result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=300)
             if bool(result.returncode) != fail:
                 print((result.stdout + result.stderr)[-18000:], file=sys.stderr)
                 raise RuntimeError('Unexpected installer exit: ' + str(result.returncode))
+            if failure == 'download':
+                assert '16384/' in result.stdout and 'large HTTPS download unverified' in result.stderr
+            else:
+                assert result.stdout.count('bytes, SHA256 verified') >= 2
+                print('PASS: installer verified the complete HTTPS archive on both VPN ports.')
             if fail:
                 assert 'restoring managed files' in result.stderr
                 print('CI intentional rollback output:\n' + (result.stdout + result.stderr)[-10000:], flush=True)
@@ -304,10 +354,11 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
             after = totals()
             assert all(k in after and all(b >= a for a, b in zip(v, after[k])) for k, v in baseline.items())
             fixture_probe()
+            fixture_probe(backup=True)
             panel_probe(settings, password)
             if not fail:
                 assert (STATE / 'kit-version').read_text().strip() == (BASE / 'VERSION').read_text().strip()
-            print('PASS: full installer ' + ('rollback after panel-check failure' if fail else '--update') +
+            print('PASS: full installer ' + (f'rollback after {failure} failure' if fail else '--update') +
                   '; services, old/revoked keys, password/path, theme, HTML, traffic and tunnel preserved.')
 
 

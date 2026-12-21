@@ -65,3 +65,20 @@ textarea{display:block;width:100%;min-height:400px;resize:vertical;margin:8px 0 
   #torrent-overview .traffic-values>div{display:flex;flex-direction:column;justify-content:space-between}
   .block-table th:last-child span{display:none}
 }
+.port-state,.port-form{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+.port-state span{color:#365d40;font-weight:600}
+.port-form{margin:18px 0 10px}.port-form input{margin-bottom:0}
+#port-settings p:last-child{margin-bottom:0}
+.backup-profile{border-block:1px solid var(--line);margin-top:20px;padding:14px 0}
+.backup-profile summary{cursor:pointer;font-size:14px;font-weight:600;color:#36533d}
+.backup-profile label,.backup-profile .qr-preview{margin-top:14px}
+.port-probes .problem{color:var(--accent)}
+@media(max-width:480px){.port-form label,.port-form button{width:100%}.port-state{gap:4px 14px}}
+.port-form>div,.port-form>label{flex:1 1 190px;min-width:0}
+.port-form .speed-check{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin:0}
+.port-form .speed-check input{margin:0}
+.port-form input:disabled{background:#eeede8;color:var(--muted)}
+.port-probes{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.port-probes>div{display:flex;align-items:center;gap:12px;margin:6px 0}
+.port-probes button{flex:none}
+@media(max-width:600px){.port-probes>div{align-items:flex-start;flex-direction:column;gap:4px;margin-top:12px}}
