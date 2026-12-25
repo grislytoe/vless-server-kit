@@ -328,7 +328,9 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
                 print((result.stdout + result.stderr)[-18000:], file=sys.stderr)
                 raise RuntimeError('Unexpected installer exit: ' + str(result.returncode))
             if failure == 'download':
-                assert '16384/' in result.stdout and 'large HTTPS download unverified' in result.stderr
+                if '16384/' not in result.stdout or 'large HTTPS download unverified' not in result.stderr:
+                    print((result.stdout + result.stderr)[-10000:], file=sys.stderr)
+                    raise AssertionError('Installer did not report the expected 16 KiB HTTPS cutoff')
             else:
                 assert result.stdout.count('bytes, SHA256 verified') >= 2
                 print('PASS: installer verified the complete HTTPS archive on both VPN ports.')

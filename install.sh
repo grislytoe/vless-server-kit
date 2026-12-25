@@ -103,7 +103,13 @@ sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_available_congestion_control
 command -v flock >/dev/null || die 'Install util-linux (flock) first.'
 install -d -m 700 -o root -g root /run/vless-optimized-lock
 exec 9>/run/vless-optimized-lock/install.lock
-flock -n 9 || die 'Another installation is running.'
+# A routine statistics sample also takes this lock. Allow it to finish,
+# but never perform concurrent updates or queue a second fresh install.
+if [[ "$UPDATE" == true ]]; then
+    flock -w 3 9 || die 'Server maintenance is busy. Retry the update shortly.'
+else
+    flock -n 9 || die 'Another installation is running.'
+fi
 # A queued maintenance worker has not necessarily acquired the lock yet.
 if [[ -f "$STATE/outbound-job.json" ]]; then
     python3 - "$STATE/outbound-job.json" <<'PY'

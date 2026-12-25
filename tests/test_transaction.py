@@ -17,6 +17,28 @@ def posix(path):
 
 
 class TransactionTests(unittest.TestCase):
+    @unittest.skipUnless(BASH and os.name == 'posix', 'Requires Linux flock')
+    def test_update_waits_for_short_statistics_lock_but_refuses_concurrent_work(self):
+        import fcntl
+        source = (Path(__file__).resolve().parents[1] / 'install.sh').read_text()
+        block = source[source.index('exec 9>'):source.index('# A queued maintenance worker')]
+        script = 'set -eu\ndie() { echo "$1" >&2; exit 1; }\nUPDATE=true\n' + block.replace(
+            '/run/vless-optimized-lock/install.lock', '"$1"')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'install.lock'
+            with path.open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                cmd = [BASH, '-c', script, 'test', str(path)]
+                with subprocess.Popen(cmd, stderr=subprocess.PIPE) as process:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process.wait(timeout=0.25)
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    self.assertEqual(process.wait(timeout=5), 0)
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                result = subprocess.run(cmd, capture_output=True, timeout=6)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'maintenance is busy', result.stderr)
+
     @unittest.skipUnless(BASH, "Set BASH_TEST_BIN")
     def test_os_release_does_not_override_xray_version(self):
         source = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
