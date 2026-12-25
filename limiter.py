@@ -55,8 +55,14 @@ def limits(config):
 
 async def listen(config, connect, port=PORT):
     budgets = limits(config)
+    # asyncio keeps only weak references to Tasks. In particular, after a TCP
+    # half-close a relay awaiting its other direction can otherwise be collected.
+    # The server retains this callback and its set until connections finish.
+    active = set()
 
     async def relay(reader, writer):
+        current = asyncio.current_task()
+        active.add(current)
         peer = None
         tasks = []
         try:
@@ -75,11 +81,21 @@ async def listen(config, connect, port=PORT):
         except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
-            for task in tasks:
-                task.cancel()
-            if peer:
-                peer.close()
-            writer.close()
+            try:
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                streams = [writer] + ([peer] if peer else [])
+                for stream in streams:
+                    stream.close()
+                for stream in streams:
+                    try:
+                        await asyncio.wait_for(stream.wait_closed(), 3)
+                    except (OSError, asyncio.TimeoutError):
+                        stream.transport.abort()
+            finally:
+                active.discard(current)
 
     return await asyncio.start_server(relay, '127.0.0.1', port, backlog=256)
 
