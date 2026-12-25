@@ -287,6 +287,7 @@ def main():
         assert counters['total'] == counters['day'] == 2 and counters['last']
         print('PASS: real Xray block notifications received over restricted Unix socket.')
         before = capture()
+        assert 'limit_mbps' not in before['clients'][-1]
         script = r'''
 set -Eeuo pipefail
 apt-get() { printf 'CI: package inventory already provisioned\n'; }
@@ -312,7 +313,7 @@ curl() {
 export -f apt-get certbot python3 curl
 source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
 '''
-        for failure in ('', '', 'download', 'panel'):
+        for attempt, failure in enumerate(('download', '', '', 'panel')):
             fail = bool(failure)
             ready()
             rpc(dict(action='collect_stats'))
@@ -343,7 +344,15 @@ source "$CI_BUNDLE/install.sh" --update --archive=/tmp/xray-kit/core.zip
                 subprocess.run(['systemctl', 'status', 'xray', 'nginx', 'vless-admin', 'vless-panel', '--no-pager', '-l'])
                 raise
             run('systemctl', 'is-active', '--quiet', 'xray', 'nginx', 'vless-admin', 'vless-panel')
+            if attempt == 1:
+                for client in before['clients']:
+                    client.setdefault('limit_mbps', 100)
             verify(before, capture())
+            if attempt == 1:
+                assert before['clients'][-2]['limit_mbps'] == 20 and before['clients'][-1]['limit_mbps'] == 100
+                assert any(rule['outboundTag'].endswith('-100') and rule['user'] == [clients[-1]['id']]
+                           for rule in json.loads(config.read_text())['routing']['rules'])
+                print('PASS: existing unlimited key migrated to 100 Mbps, custom limit preserved.')
             policy = json.loads(config.read_text())['routing']['rules'][0]
             assert policy['protocol'] == ['bittorrent'] and policy['user'] == [active['id']]
             assert client_url(settings, dict(credentials, uuid=active['id']), active['name']) == link

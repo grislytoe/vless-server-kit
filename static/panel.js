@@ -30,13 +30,12 @@ function blockStatus(container, message, empty = false) {
 }
 
 function showKeyBlocks(container, counts) {
-  container.querySelector('[data-block-values]').hidden = !counts?.total;
-  if (!counts) return blockStatus(container, 'Данные недоступны');
-  if (!counts.total) return blockStatus(container, 'Блокировок пока нет', true);
-  blockStatus(container, '');
-  container.querySelector('[data-block-total]').textContent = blockNumber.format(counts.total);
-  container.querySelector('[data-block-day]').textContent = blockNumber.format(counts.day);
-  container.querySelector('[data-block-last]').textContent = blockDate(counts.last);
+  const total = container.querySelector('[data-block-total]');
+  total.textContent = counts ? blockNumber.format(counts.total) : '—';
+  total.classList.toggle('has-blocks', !!counts?.total);
+  container.querySelector('[data-block-day]').textContent = counts ? blockNumber.format(counts.day) : '—';
+  container.querySelector('[data-block-last]').textContent = counts?.last ? blockDate(counts.last) :
+    counts ? 'нет' : '—';
 }
 
 function showBlockOverview(stats) {
@@ -72,7 +71,11 @@ function showBlockOverview(stats) {
   table.hidden = !keys.length;
 }
 
+let statsTimer;
+let statsGeneration = 0;
 async function refreshStatistics() {
+  clearTimeout(statsTimer);
+  const generation = ++statsGeneration;
   const panel = document.getElementById('operation-status');
   if (!panel) return;
   try {
@@ -80,6 +83,7 @@ async function refreshStatistics() {
     const response = await fetch(panel.dataset.panel + 'statistics', {cache: 'no-store', credentials: 'same-origin'});
     if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error();
     const stats = await response.json();
+    if (generation !== statsGeneration) return;
     showBlockOverview(stats);
     document.querySelectorAll('[data-stats-key]').forEach(element => {
       const value = stats[element.dataset.statsKey];
@@ -93,11 +97,12 @@ async function refreshStatistics() {
         new Date(value.last_activity * 1000).toLocaleString() : 'Данных пока нет';
     });
   } catch {
+    if (generation !== statsGeneration) return;
     showBlockOverview(null);
     document.querySelectorAll('[data-stats-key]').forEach(element => showKeyBlocks(element, null));
-    document.querySelectorAll('[data-stat="online"]').forEach(element => { element.textContent = 'Данные недоступны'; });
+    document.querySelectorAll('[data-stat]').forEach(element => { element.textContent = '—'; });
   } finally {
-    setTimeout(refreshStatistics, 5000);
+    if (generation === statsGeneration) statsTimer = setTimeout(refreshStatistics, 5000);
   }
 }
 refreshStatistics();
@@ -155,6 +160,42 @@ async function resumeNetworkJob() {
   setTimeout(resumeNetworkJob, 3000);
 }
 resumeNetworkJob();
+function expandKey(toggle, open) {
+  toggle.setAttribute('aria-expanded', String(open));
+  document.getElementById(toggle.getAttribute('aria-controls')).hidden = !open;
+}
+
+document.addEventListener('click', event => {
+  const overview = event.target.closest('.key-overview');
+  if (!overview) return;
+  const toggle = overview.querySelector('.key-toggle');
+  expandKey(toggle, toggle.getAttribute('aria-expanded') !== 'true');
+});
+
+function replaceKeys(keys, form) {
+  const previous = document.querySelector('.keys');
+  // Match by UUID, never by position or by user-supplied (possibly duplicate) name.
+  const expanded = new Map(Array.from(previous.querySelectorAll('.key-toggle[aria-expanded=true]'),
+    button => [button.getAttribute('aria-controls'), button.closest('article')]));
+  previous.replaceWith(keys);
+  for (const toggle of keys.querySelectorAll('.key-toggle')) {
+    const old = expanded.get(toggle.getAttribute('aria-controls'));
+    if (!old) continue;
+    expandKey(toggle, true);
+    const row = toggle.closest('article');
+    const backup = row.querySelector('.backup-profile');
+    if (backup && old.querySelector('.backup-profile[open]')) backup.open = true;
+    const draft = old.querySelector('.speed-form');
+    const fresh = row.querySelector('.speed-form');
+    if (draft && fresh && draft !== form) {
+      fresh.elements.enabled.checked = draft.elements.enabled.checked;
+      fresh.elements.limit_mbps.value = draft.elements.limit_mbps.value;
+      fresh.elements.limit_mbps.disabled = draft.elements.limit_mbps.disabled;
+    }
+  }
+  refreshStatistics();
+}
+
 document.addEventListener('change', event => {
   if (event.target.matches('[name="backup_enabled"]')) {
     const field = event.target.form.elements.backup_port;
@@ -248,7 +289,7 @@ document.addEventListener('submit', async (event) => {
       } else if (network && document.getElementById('network-settings')) {
         document.getElementById('network-settings').replaceWith(network);
       } else if (keys && count) {
-        document.querySelector('.keys').replaceWith(keys);
+        replaceKeys(keys, form);
         document.getElementById('client-count').replaceWith(count);
       } else continue;
       status.textContent = result.message;

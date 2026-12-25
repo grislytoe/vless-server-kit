@@ -99,7 +99,7 @@ def main():
             key_id = str(uuid.uuid4())
             credentials = dict(uuid=key_id, private_key=secrets.token_urlsafe(32), public_key=secrets.token_urlsafe(32),
                                short_id=secrets.token_hex(8), path='/api/v2/session/' + secrets.token_hex(16))
-            clients.append(dict(id=key_id, name=message['name'], active=True,
+            clients.append(dict(id=key_id, name=message['name'], active=True, limit_mbps=100,
                                 created='2026-11-11', link=client_url(DEFAULTS, credentials, message['name'])))
         elif message['action'] == 'limit':
             next(v for v in clients if v['id'] == message['id'])['limit_mbps'] = message['limit_mbps']
@@ -172,6 +172,16 @@ def main():
                             assert 'создан' in page.locator('#operation-status').inner_text()
                             expect(page.locator('#client-count')).to_have_text('1 активных · 1 всего')
                             preview = page.locator('img.qr-preview')
+                            toggle = page.locator('.key-toggle')
+                            expect(toggle).to_have_attribute('aria-expanded', 'false')
+                            expect(preview).to_be_hidden()
+                            expect(page.locator('.key-body')).to_be_hidden()
+                            for selector in ('.badge', '[data-stat="online"]', '[data-block-total]', '[data-stat="total"]',
+                                             '.key-controls .danger:first-of-type'):
+                                expect(page.locator(selector).first).to_be_visible()
+                            expect(page.locator('.key-controls button:visible')).to_have_count(2)
+                            expect(page.locator('[data-block-total]')).to_have_text('0', timeout=15000)
+                            toggle.press('Enter')
                             expect(preview).to_be_visible()
                             assert scan_preview(preview) == clients[0]['link']
                             download = page.get_by_role('link', name='Скачать QR')
@@ -179,7 +189,7 @@ def main():
                             assert len(clients) == 1
                             expect(page.locator('[data-stat="online"]')).to_have_text('Есть соединения', timeout=15000)
                             expect(page.locator('[data-stat="total"]')).to_have_text('3.00 МиБ')
-                            expect(page.locator('[data-block-status]')).to_have_text('Блокировок пока нет')
+                            expect(page.locator('[data-block-last]')).to_have_text('нет')
                             blocks.update(total=27, day=4, last=1794470400)
                             traffic[0] = 2097152
                             expect(page.locator('[data-stat="total"]')).to_have_text('4.00 МиБ', timeout=15000)
@@ -187,8 +197,9 @@ def main():
                             expect(page.locator('[data-block-day]')).to_have_text('4')
                             expect(page.locator('[data-block-last]')).to_contain_text('2026')
                             field = page.get_by_role('spinbutton', name='Мбит/с')
-                            expect(field).to_be_disabled()
-                            for limit in (25, 0):
+                            expect(field).to_have_value('100')
+                            expect(page.get_by_label('Ограничение скорости')).to_be_checked()
+                            for limit in (250, 0):
                                 page.get_by_label('Ограничение скорости').set_checked(bool(limit))
                                 if limit:
                                     field.fill(str(limit))
@@ -197,6 +208,9 @@ def main():
                                 expect(page.locator('#operation-status')).to_contain_text('сохранено' if limit else 'снято')
                                 expect(field).to_have_value(str(limit) if limit else '')
                                 assert clients[0]['limit_mbps'] == limit
+                            expect(field).to_be_disabled()
+                            page.locator('[data-stat="total"]').click()
+                            expect(page.locator('.key-body')).to_be_hidden()
                             page.once('dialog', lambda dialog: dialog.accept())
                             page.get_by_role('button', name='Деактивировать', exact=True).click()
                             expect(page.locator('.badge')).to_have_text('Отключён')
@@ -285,6 +299,8 @@ def main():
                             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                             page.get_by_role('switch', name='Новогодняя тема').click()
                             expect(page.get_by_role('switch', name='Новогодняя тема')).to_have_attribute('aria-checked', 'false')
+                            expect(page.locator('.key-body')).to_be_hidden()
+                            toggle.click()
                             page.locator('.backup-profile summary').click()
                             expect(page.get_by_label('Резервная ссылка для HAPP')).to_have_value(clients[0]['backup_link'])
                             alt = page.locator('.backup-profile img')
@@ -303,6 +319,7 @@ def main():
                                 exemption.click()
                                 expect(exemption).to_have_attribute('aria-checked', value)
                                 assert clients[0]['allow_torrents'] == (value == 'true')
+                                expect(alt).to_be_visible()
                             page.get_by_role('link', name='Сменить пароль', exact=True).click()
                             page.get_by_label('Текущий пароль', exact=True).fill('wrong-password')
                             new_password = secrets.token_urlsafe(32)

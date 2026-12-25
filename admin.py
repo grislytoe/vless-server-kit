@@ -28,6 +28,7 @@ from traffic_stats import TrafficStore, query_snapshot
 from torrent_events import BlockEvents, listen
 from network_transaction import remove_journal
 
+DEFAULT_LIMIT_MBPS = 100
 STATE = Path('/var/lib/vless-optimized')
 CONFIG = Path('/usr/local/etc/xray/config.json')
 SOCKET = '/run/vless-admin/control.sock'
@@ -55,6 +56,12 @@ def validate_clients(clients):
     return clients
 
 
+def with_default_limits(clients):
+    # Pre-1.7 installations omitted the field on unlimited keys. Since 1.7
+    # zero is an explicit opt-out and must survive subsequent updates.
+    return [{'limit_mbps': DEFAULT_LIMIT_MBPS} | client for client in clients]
+
+
 class Manager:
     def __init__(self, state=STATE, config=CONFIG, runner=subprocess.run, auth_path='/etc/vless-panel/admin.json', cover=COVER):
         self.state, self.config, self.runner = Path(state), Path(config), runner
@@ -79,9 +86,17 @@ class Manager:
         target = self.state / 'clients.json'
         if not target.exists():
             c = validate_credentials(load(self.state / 'credentials.json'))
-            write(target, [dict(id=c['uuid'], name='Initial key', active=True,
+            write(target, [dict(id=c['uuid'], name='Initial key', active=True, limit_mbps=DEFAULT_LIMIT_MBPS,
                                 created=datetime.now(timezone.utc).isoformat())])
         return validate_clients(load(target))
+
+    def initialize_for_install(self):
+        # Only the installer runs migration, under its lock after the backup.
+        clients = self.initialize()
+        updated = with_default_limits(clients)
+        if updated != clients:
+            write(self.state / 'clients.json', updated)
+            print(f'Applied {DEFAULT_LIMIT_MBPS} Mbps to {sum("limit_mbps" not in c for c in clients)} legacy keys.')
 
     def _install_config(self, data):
         write(self.config, data)
@@ -314,6 +329,7 @@ class Manager:
         updated = copy.deepcopy(clients)
         if action == 'add':
             updated.append(dict(id=str(uuid.uuid4()), name=request.get('name', '').strip(), active=True,
+                                limit_mbps=DEFAULT_LIMIT_MBPS,
                                 created=datetime.now(timezone.utc).isoformat()))
         elif action in ('deactivate', 'delete', 'limit', 'torrent_exception'):
             value = str(uuid.UUID(request['id']))
@@ -338,10 +354,7 @@ class Manager:
                 rate = speed_limit(request)
                 if rate == speed_limit(target):
                     return {'ok': True}
-                if rate:
-                    target['limit_mbps'] = rate
-                else:
-                    target.pop('limit_mbps')
+                target['limit_mbps'] = rate
             elif action == 'delete':
                 updated.remove(target)
             else:
@@ -416,4 +429,4 @@ if __name__ == '__main__':
     elif command == 'collect':
         Manager().collect_stats()
     else:
-        Manager().initialize()
+        Manager().initialize_for_install()

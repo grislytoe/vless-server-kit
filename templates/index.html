@@ -3,25 +3,37 @@
 <div class="actions"><a class="button secondary" href="{{ url_for('change_password') }}">Сменить пароль</a><form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="secondary">Выйти</button></form></div></header>
 <p class="muted" id="client-count">{{ clients | selectattr('active') | list | length }} активных · {{ clients | length }} всего</p>
 <p id="operation-status" role="status" data-panel="{{ url_for('index') }}">{% if operation %}{{ operation.message }}{% endif %}</p>
-<p class="muted small" id="stats-status" role="status">Статистика обновляется каждые 5 секунд. Учёт ведётся с момента включения функции.</p>
+<p class="muted small" id="stats-status" role="status">Статистика обновляется каждые 5 секунд. Нажмите на строку ключа, чтобы открыть подробности.</p>
 {% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
-<section><h2>Новое подключение</h2><form class="add" action="{{ url_for('add') }}" method="post">
+<section class="key-create" aria-label="Новое подключение"><form class="add" action="{{ url_for('add') }}" method="post">
 <input type="hidden" name="csrf" value="{{ session.csrf }}"><label>Название устройства<input name="name" maxlength="80" placeholder="Например, домашний ПК" required></label><button>Создать ключ</button></form>
-<p class="muted small">При изменении ключей устройства могут кратко переподключиться.</p></section>
-<div class="keys">{% for client in clients %}<article><div class="key-main"><div class="key-heading"><h2>{{ client.name }}</h2><span class="badge {% if not client.active %}inactive{% endif %}">{{ 'Активен' if client.active else 'Отключён' }}</span></div>
-<p class="muted small created">Создан: {{ client.created[:19] | replace('T', ' ') }} UTC</p>
-<div class="traffic-stats" data-stats-key="{{ client.id }}" data-enabled="{{ '1' if client.active else '0' }}">
-<p class="connection-state">Соединение: <strong data-stat="online">Данные недоступны</strong></p>
-<dl class="traffic-values"><div><dt>Получено</dt><dd data-stat="download">—</dd></div><div><dt>Отправлено</dt><dd data-stat="upload">—</dd></div><div><dt>Всего</dt><dd data-stat="total">—</dd></div></dl>
-<p class="muted small last-activity">Последняя активность: <span data-stat="last">Данных пока нет</span></p>
-<div class="block-stats">
-<strong>Блокировки торрентов</strong>
-<span class="small muted" data-block-status>Загрузка статистики…</span>
-<div data-block-values hidden>
-<p class="small">Всего <strong data-block-total></strong> · За 24 часа <strong data-block-day></strong></p>
-<p class="muted small">Последняя блокировка <span data-block-last></span></p>
+<p class="muted small">Новый ключ получает 100 Мбит/с. При изменении ключей устройства могут кратко переподключиться.</p></section>
+<div class="keys">{% for client in clients %}
+<article data-stats-key="{{ client.id }}" data-enabled="{{ '1' if client.active else '0' }}">
+<div class="key-row">
+  <div class="key-overview">
+    <h2><button class="key-toggle" type="button" aria-expanded="false" aria-controls="details-{{ client.id }}">{{ client.name }}</button></h2>
+    <span class="badge {% if not client.active %}inactive{% endif %}">{{ 'Активен' if client.active else 'Отключён' }}</span>
+    <dl class="key-metrics">
+      <div><dt>Соединения</dt><dd data-stat="online">—</dd></div>
+      <div><dt>Блокировки торрентов</dt><dd data-block-total>—</dd></div>
+      <div><dt>Общий трафик</dt><dd data-stat="total">—</dd></div>
+    </dl>
+  </div>
+  <div class="actions key-controls">{% if client.active %}<form method="post" action="{{ url_for('update', key_id=client.id, action='deactivate') }}" data-confirm="Отключить этот ключ? Подключённые устройства потеряют доступ."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Деактивировать</button></form>{% endif %}
+<form method="post" action="{{ url_for('update', key_id=client.id, action='delete') }}" data-confirm="Удалить ключ навсегда? Доступ будет отозван, статистика ключа удалена."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Удалить</button></form></div>
 </div>
-</div>
+<div class="key-body" id="details-{{ client.id }}" hidden>
+<div class="key-main">
+<dl class="traffic-values">
+  <div><dt>Получено</dt><dd data-stat="download">—</dd></div>
+  <div><dt>Отправлено</dt><dd data-stat="upload">—</dd></div>
+  <div><dt>Блокировок за 24 часа</dt><dd data-block-day>—</dd></div>
+</dl>
+<div class="key-history small muted">
+  <span>Создан {{ client.created[:19] | replace('T', ' ') }} UTC</span>
+  <span>Последняя активность <span data-stat="last">—</span></span>
+  <span>Последняя блокировка <span data-block-last>—</span></span>
 </div>
 {% if client.active %}
 <form class="speed-form" method="post" action="{{ url_for('update', key_id=client.id, action='limit') }}" data-confirm="Применить ограничение скорости? Xray перезапустится, все устройства могут кратко переподключиться.">
@@ -51,7 +63,7 @@
 <p class="small muted">Добавьте как отдельный профиль. При необходимости переключайтесь вручную. Отзыв ключа отключит оба профиля.</p>
 </details>
 {% endif %}
-<div class="actions key-controls">{% if client.active %}<form method="post" action="{{ url_for('update', key_id=client.id, action='deactivate') }}" data-confirm="Отключить этот ключ? Подключённые устройства потеряют доступ."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Деактивировать</button></form>{% endif %}
-<form method="post" action="{{ url_for('update', key_id=client.id, action='delete') }}" data-confirm="Удалить ключ навсегда? Доступ будет отозван, статистика ключа удалена."><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Удалить</button></form></div>
-</div>{% if client.active %}<aside class="actions qr-actions"><p class="qr-caption">Подключение в HAPP</p><img class="qr-preview" src="{{ url_for('qr', key_id=client.id, preview='1') }}" alt="QR подключения {{ client.name }}" loading="lazy"><a class="button secondary" href="{{ url_for('qr', key_id=client.id) }}">Скачать QR</a></aside>{% endif %}</article>{% else %}<section><h2>Ключей пока нет</h2><p>Создайте первое подключение выше.</p></section>{% endfor %}</div>
+</div>{% if client.active %}<aside class="actions qr-actions"><p class="qr-caption">Подключение в HAPP</p><img class="qr-preview" src="{{ url_for('qr', key_id=client.id, preview='1') }}" alt="QR подключения {{ client.name }}" loading="lazy"><a class="button secondary" href="{{ url_for('qr', key_id=client.id) }}">Скачать QR</a></aside>{% endif %}
+</div>
+</article>{% else %}<section><h2>Ключей пока нет</h2><p>Создайте первое подключение выше.</p></section>{% endfor %}</div>
 <p id="copy-status" role="status" aria-live="polite"></p>{% endblock %}

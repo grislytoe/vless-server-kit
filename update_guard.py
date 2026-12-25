@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from config import validate, validate_credentials, write
-from admin import validate_clients
+from admin import validate_clients, with_default_limits
 
 
 def capture(state=Path('/var/lib/vless-optimized'), auth=Path('/etc/vless-panel/admin.json'), cover=Path('/var/www/vless-cover/index.html')):
@@ -49,7 +49,9 @@ def main():
     else:
         if args.snapshot is None:
             parser.error('--snapshot required')
-        verify(json.loads(args.snapshot.read_text()), current)
+        before = json.loads(args.snapshot.read_text())
+        before['clients'] = with_default_limits(before['clients'])
+        verify(before, current)
         print('Verified: clients, revoked states, VPN identity and panel credentials preserved.')
 
 

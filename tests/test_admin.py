@@ -72,6 +72,29 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(json.loads(self.config.read_text())['inbounds'][0]['settings']['clients'], [])
         self.assertGreaterEqual(sum(c == ['systemctl', 'restart', 'xray'] for c in self.calls), 3)
 
+    def test_first_and_new_keys_have_independent_default_limits(self):
+        self.manager._dispatch(dict(action='add', name='Phone'))
+        clients = self.manager.initialize()
+        self.assertEqual([v['limit_mbps'] for v in clients], [100, 100])
+        rules = json.loads(self.config.read_text())['routing']['rules']
+        self.assertEqual([(r['user'], r['outboundTag']) for r in rules],
+                         [([v['id']], f'limit-{i}-100') for i, v in enumerate(clients)])
+
+    def test_install_only_migrates_missing_limits_and_respects_opt_out(self):
+        first = self.manager.initialize()[0]
+        first.pop('limit_mbps')
+        old = [first, dict(first, id=str(uuid.uuid4()), limit_mbps=250, allow_torrents=True),
+               dict(first, id=str(uuid.uuid4()), active=False, limit_mbps=15)]
+        write(self.root / 'clients.json', old)
+        self.assertEqual(self.manager.initialize(), old)
+        self.manager.initialize_for_install()
+        self.assertEqual(self.manager.initialize(), [dict(first, limit_mbps=100), *old[1:]])
+        self.manager._dispatch(dict(action='limit', id=first['id'], limit_mbps=0))
+        self.manager.initialize_for_install()
+        self.assertEqual(self.manager.initialize(), [dict(first, limit_mbps=0), *old[1:]])
+        self.assertEqual([r['user'] for r in json.loads(self.config.read_text())['routing']['rules']],
+                         [[old[1]['id']]])
+
     def test_limit_is_per_key_preserves_link_and_skips_noop_restart(self):
         self.manager._dispatch(dict(action='add', name='Phone'))
         before = self.manager._dispatch(dict(action='list'))

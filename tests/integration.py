@@ -183,7 +183,15 @@ def main():
         assert settings['port'] == 443 and not settings.get('backup_port')
         assert first['link'].split('#')[0] == (generated / 'client.txt').read_text().split('#')[0]
         assert json.loads((generated / 'client.json').read_text()) == client_config(settings, c)
-        assert json.loads((generated / 'config.json').read_text()) == server_config(settings, c)
+        rendered = json.loads((generated / 'config.json').read_text())
+        assert first['limit_mbps'] == 100
+        assert rendered['routing']['rules'] == [dict(inboundTag=['vless-xhttp'], user=[c['uuid']], outboundTag='limit-0-100')]
+        # A fresh private hop token is generated on each render. Compare everything else.
+        expected = server_config(settings, c, [first])
+        for cfg in (rendered, expected):
+            token = cfg['inbounds'][1]['settings']['clients'][0].pop('id')
+            assert token != c['uuid'] and cfg['outbounds'][1]['settings'].pop('id') == token
+        assert rendered == expected
         s['fingerprint'] = settings['fingerprint']
         print('PASS: first-run settings, credentials, render and panel agree on the default 443 profile.')
         other = dict(c, uuid=str(uuid.uuid4()))

@@ -247,7 +247,7 @@ server {{
             run('systemctl', 'restart', 'xray')
             assert request('POST', '/add', dict(csrf=csrf, name='Service test'))[0] == 303
             keys = rpc(dict(action='list'))
-            assert len(keys) == 2
+            assert len(keys) == 2 and keys[1]['limit_mbps'] == 100
             path = '/key/' + keys[1]['id'] + '/limit'
             assert request('POST', path, dict(csrf=csrf, enabled='on', limit_mbps='25'))[0] == 303
             assert Path('/run/xray-stats/limit.sock').is_socket()
@@ -266,7 +266,7 @@ server {{
             assert request('POST', exception, dict(csrf=csrf, enabled='off'))[0] == 303
             assert run('systemctl', 'show', '-p', 'MainPID', '--value', 'xray').stdout == pid
             assert request('POST', path, dict(csrf=csrf))[0] == 303
-            assert rpc(dict(action='list')) == keys
+            assert rpc(dict(action='list')) == [keys[0], dict(keys[1], limit_mbps=0)]
             assert not Path('/run/xray-stats/limit.sock').exists()
             status, png = request('GET', '/key/' + keys[1]['id'] + '/qr.png')
             assert status == 200 and png.startswith(b'\x89PNG')
